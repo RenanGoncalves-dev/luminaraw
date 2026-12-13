@@ -1,7 +1,7 @@
 import { Capacitor } from '@capacitor/core';
 import { Directory, Filesystem } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
-import { FolderOpen, Plus, Trash2 } from 'lucide-react';
+import { Download, FolderOpen, ImagePlus, Plus, RotateCcw, Trash2 } from 'lucide-react';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AdjustmentSliders, HslChannelKey } from './components/AdjustmentSliders';
 import { EditorCanvas, EditorCanvasHandle } from './components/EditorCanvas';
@@ -14,6 +14,7 @@ import {
   saveUserPreset,
   setPresetFolderConfig,
 } from './services/presetStorage';
+import { clearSession, loadSession, saveSession } from './services/sessionStorage';
 import { EditState, NumericEditKey, createDefaultEditState } from './types/editor';
 
 interface Notice {
@@ -42,6 +43,19 @@ function stripExtension(fileName: string): string {
   return dot > 0 ? fileName.slice(0, dot) : fileName;
 }
 
+function decodeBlobToImage(blob: Blob): Promise<{ img: HTMLImageElement; url: string }> {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(blob);
+    const img = new Image();
+    img.onload = () => resolve({ img, url });
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error('Não foi possível decodificar a imagem.'));
+    };
+    img.src = url;
+  });
+}
+
 function mergePresetLists(existing: StoredPreset[], incoming: StoredPreset[]): StoredPreset[] {
   const map = new Map<string, StoredPreset>();
   for (const item of existing) {
@@ -54,13 +68,17 @@ function mergePresetLists(existing: StoredPreset[], incoming: StoredPreset[]): S
 }
 
 export const App: React.FC = () => {
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<EditorCanvasHandle | null>(null);
   const photoInputRef = useRef<HTMLInputElement | null>(null);
   const presetInputRef = useRef<HTMLInputElement | null>(null);
   const activeObjectUrlRef = useRef<string | null>(null);
   const holdDeleteTimerRef = useRef<number | null>(null);
+  const sessionHydratedRef = useRef(false);
 
+  const [canvasKey, setCanvasKey] = useState(0);
   const [image, setImage] = useState<HTMLImageElement | null>(null);
+  const [imageBlob, setImageBlob] = useState<Blob | null>(null);
   const [photoName, setPhotoName] = useState('foto');
   const [editState, setEditState] = useState<EditState>(() => createDefaultEditState());
   const [lutIntensity, setLutIntensity] = useState(1);
@@ -81,6 +99,19 @@ export const App: React.FC = () => {
   const [folderPathInput, setFolderPathInput] = useState(
     () => getPresetFolderConfig().folderPath,
   );
+
+  const latestSessionRef = useRef({
+    imageBlob,
+    editState,
+    photoName,
+    lutIntensity,
+  });
+  latestSessionRef.current = {
+    imageBlob,
+    editState,
+    photoName,
+    lutIntensity,
+  };
 
   const clearHoldDeleteTimer = () => {
     if (holdDeleteTimerRef.current !== null) {
@@ -103,9 +134,48 @@ export const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    let cancelled = false;
+
     void reloadPresetsFromStorage();
 
+    void (async () => {
+      try {
+        const snapshot = await loadSession();
+        if (cancelled) return;
+
+        if (snapshot.editState) {
+          setEditState(snapshot.editState);
+        }
+        if (typeof snapshot.lutIntensity === 'number') {
+          setLutIntensity(snapshot.lutIntensity);
+        }
+        if (snapshot.photoName) {
+          setPhotoName(snapshot.photoName);
+        }
+        if (snapshot.imageBlob) {
+          const { img, url } = await decodeBlobToImage(snapshot.imageBlob);
+          if (cancelled) {
+            URL.revokeObjectURL(url);
+            return;
+          }
+          if (activeObjectUrlRef.current) {
+            URL.revokeObjectURL(activeObjectUrlRef.current);
+          }
+          activeObjectUrlRef.current = url;
+          setImageBlob(snapshot.imageBlob);
+          setImage(img);
+        }
+      } catch {
+        // Ignora rascunho inválido na inicialização
+      } finally {
+        if (!cancelled) {
+          sessionHydratedRef.current = true;
+        }
+      }
+    })();
+
     return () => {
+      cancelled = true;
       clearHoldDeleteTimer();
       if (activeObjectUrlRef.current) {
         URL.revokeObjectURL(activeObjectUrlRef.current);
@@ -113,6 +183,68 @@ export const App: React.FC = () => {
       }
     };
   }, [reloadPresetsFromStorage]);
+
+  useEffect(() => {
+    if (!sessionHydratedRef.current) return;
+    if (!imageBlob && activePresetId === null) return;
+
+    saveSession(imageBlob, editState, {
+      photoName,
+      lutIntensity,
+    });
+  }, [activePresetId, editState, imageBlob, lutIntensity, photoName]);
+
+  useEffect(() => {
+    const flushImmediately = () => {
+      if (!sessionHydratedRef.current) return;
+      const current = latestSessionRef.current;
+      if (!current.imageBlob) return;
+      saveSession(current.imageBlob, current.editState, {
+        immediate: true,
+        photoName: current.photoName,
+        lutIntensity: current.lutIntensity,
+      });
+    };
+
+    const recoverOrRedrawCanvas = () => {
+      const canvasEl = rootRef.current?.querySelector('canvas');
+      if (!canvasEl) return;
+      const gl = canvasEl.getContext('webgl2');
+      if (!gl || gl.isContextLost()) {
+        setCanvasKey((k) => k + 1);
+      } else {
+        setEditState((prev) => ({ ...prev }));
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushImmediately();
+      } else if (document.visibilityState === 'visible') {
+        recoverOrRedrawCanvas();
+      }
+    };
+
+    const handleContextLost = (e: Event) => {
+      e.preventDefault();
+    };
+
+    const handleContextRestored = () => {
+      setCanvasKey((k) => k + 1);
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('pagehide', flushImmediately);
+    window.addEventListener('webglcontextlost', handleContextLost, true);
+    window.addEventListener('webglcontextrestored', handleContextRestored, true);
+
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('pagehide', flushImmediately);
+      window.removeEventListener('webglcontextlost', handleContextLost, true);
+      window.removeEventListener('webglcontextrestored', handleContextRestored, true);
+    };
+  }, []);
 
   const handleError = useCallback((message: string) => {
     setNotice({ type: 'error', text: message });
@@ -157,30 +289,34 @@ export const App: React.FC = () => {
     }
   }, []);
 
-  const handlePhotoSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handlePhotoSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
 
-    const url = URL.createObjectURL(file);
-    const img = new Image();
+    try {
+      const { img, url } = await decodeBlobToImage(file);
+      await clearSession();
 
-    img.onload = () => {
       if (activeObjectUrlRef.current) {
         URL.revokeObjectURL(activeObjectUrlRef.current);
       }
       activeObjectUrlRef.current = url;
+
+      const nextName = stripExtension(file.name) || 'foto';
+      setImageBlob(file);
       setImage(img);
-      setPhotoName(stripExtension(file.name) || 'foto');
+      setPhotoName(nextName);
       setNotice(null);
-    };
 
-    img.onerror = () => {
-      URL.revokeObjectURL(url);
+      saveSession(file, latestSessionRef.current.editState, {
+        immediate: true,
+        photoName: nextName,
+        lutIntensity: latestSessionRef.current.lutIntensity,
+      });
+    } catch {
       setNotice({ type: 'error', text: 'Não foi possível abrir a foto selecionada.' });
-    };
-
-    img.src = url;
+    }
   };
 
   const handlePresetSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -289,13 +425,23 @@ export const App: React.FC = () => {
     [],
   );
 
-  const handleReset = () => {
-    setEditState(createDefaultEditState());
+  const handleReset = async () => {
+    const defaults = createDefaultEditState();
+    setEditState(defaults);
     setLutIntensity(1);
     setActivePresetId(null);
     setArmedDeleteId(null);
     setNotice(null);
     canvasRef.current?.resetViewport();
+
+    await clearSession();
+    if (imageBlob) {
+      saveSession(imageBlob, defaults, {
+        immediate: true,
+        photoName,
+        lutIntensity: 1,
+      });
+    }
   };
 
   const handleExport = async () => {
@@ -341,68 +487,77 @@ export const App: React.FC = () => {
   };
 
   return (
-    <div className="h-dvh bg-[#121214] text-zinc-100 select-none flex flex-col overflow-hidden">
-      <header className="flex items-center justify-between gap-1.5 px-2.5 py-2 border-b border-zinc-800/80 shrink-0">
-        <div className="flex items-center gap-1.5 min-w-0">
-          <button
-            type="button"
-            onClick={() => photoInputRef.current?.click()}
-            className="px-2.5 py-1.5 rounded text-xs font-medium bg-zinc-800/90 text-zinc-100 active:bg-zinc-700 shrink-0"
-          >
-            Abrir foto
-          </button>
+    <div
+      ref={rootRef}
+      className="flex flex-col h-dvh overflow-hidden bg-[#121214] text-zinc-100 select-none"
+    >
+      <header className="pt-[env(safe-area-inset-top)] safe-top shrink-0 border-b border-zinc-800/80 bg-[#121214]">
+        <div className="flex items-center justify-between overflow-x-auto no-scrollbar whitespace-nowrap gap-1.5 px-2 h-12 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => photoInputRef.current?.click()}
+              className="flex items-center gap-1 px-2.5 py-1.5 rounded text-xs font-medium bg-zinc-800/90 text-zinc-100 active:bg-zinc-700 shrink-0"
+            >
+              <ImagePlus className="w-3.5 h-3.5 shrink-0" />
+              <span>Foto</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              setShowFolderBar(false);
-              setShowSaveBar((prev) => !prev);
-            }}
-            className={`flex items-center gap-1 px-2 py-1.5 rounded text-xs font-medium border shrink-0 ${
-              showSaveBar
-                ? 'bg-zinc-800 border-zinc-600 text-zinc-100'
-                : 'bg-zinc-900 border-zinc-800 text-zinc-200 active:bg-zinc-800'
-            }`}
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Salvar preset</span>
-          </button>
+            <button
+              type="button"
+              onClick={() => {
+                setShowFolderBar(false);
+                setShowSaveBar((prev) => !prev);
+              }}
+              className={`flex items-center gap-1 px-2 py-1.5 rounded text-xs font-medium border shrink-0 ${
+                showSaveBar
+                  ? 'bg-zinc-800 border-zinc-600 text-zinc-100'
+                  : 'bg-zinc-900 border-zinc-800 text-zinc-200 active:bg-zinc-800'
+              }`}
+            >
+              <Plus className="w-3.5 h-3.5 shrink-0" />
+              <span>Salvar</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              setShowSaveBar(false);
-              setShowFolderBar((prev) => !prev);
-            }}
-            className={`flex items-center gap-1 px-2 py-1.5 rounded text-xs font-medium border shrink-0 ${
-              showFolderBar
-                ? 'bg-zinc-800 border-zinc-600 text-zinc-100'
-                : 'bg-zinc-900 border-zinc-800 text-zinc-200 active:bg-zinc-800'
-            }`}
-          >
-            <FolderOpen className="w-3.5 h-3.5" />
-            <span>Pasta</span>
-          </button>
-        </div>
+            <button
+              type="button"
+              onClick={() => {
+                setShowSaveBar(false);
+                setShowFolderBar((prev) => !prev);
+              }}
+              className={`flex items-center gap-1 px-2 py-1.5 rounded text-xs font-medium border shrink-0 ${
+                showFolderBar
+                  ? 'bg-zinc-800 border-zinc-600 text-zinc-100'
+                  : 'bg-zinc-900 border-zinc-800 text-zinc-200 active:bg-zinc-800'
+              }`}
+            >
+              <FolderOpen className="w-3.5 h-3.5 shrink-0" />
+              <span>Pasta</span>
+            </button>
+          </div>
 
-        <div className="flex items-center gap-1 shrink-0">
-          <button
-            type="button"
-            onClick={handleReset}
-            disabled={!image}
-            className="px-2 py-1.5 rounded text-xs text-zinc-400 active:text-zinc-100 disabled:opacity-40"
-          >
-            Resetar
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => void handleReset()}
+              disabled={!image}
+              aria-label="Resetar ajustes"
+              className="flex items-center gap-1 px-2 py-1.5 rounded text-xs text-zinc-400 active:text-zinc-100 disabled:opacity-40 shrink-0"
+            >
+              <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+              <span>Reset</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={handleExport}
-            disabled={!image || exporting}
-            className="px-2.5 py-1.5 rounded text-xs font-medium bg-zinc-100 text-zinc-950 active:bg-zinc-300 disabled:opacity-40"
-          >
-            {exporting ? '...' : 'Exportar'}
-          </button>
+            <button
+              type="button"
+              onClick={handleExport}
+              disabled={!image || exporting}
+              className="flex items-center gap-1 px-2.5 py-1.5 rounded text-xs font-medium bg-zinc-100 text-zinc-950 active:bg-zinc-300 disabled:opacity-40 shrink-0"
+            >
+              <Download className="w-3.5 h-3.5 shrink-0" />
+              <span>{exporting ? '...' : 'Exportar'}</span>
+            </button>
+          </div>
         </div>
 
         <input
@@ -426,7 +581,7 @@ export const App: React.FC = () => {
       {showSaveBar && (
         <form
           onSubmit={handleSavePresetSubmit}
-          className="flex items-center gap-1.5 px-3 py-2 bg-zinc-900/95 border-b border-zinc-800 shrink-0"
+          className="flex items-center gap-1.5 px-2.5 py-2 bg-zinc-900/95 border-b border-zinc-800 shrink-0"
         >
           <input
             type="text"
@@ -442,14 +597,14 @@ export const App: React.FC = () => {
             disabled={!newPresetName.trim()}
             className="px-2.5 py-1.5 rounded text-xs font-medium bg-zinc-100 text-zinc-950 disabled:opacity-40 shrink-0"
           >
-            Gravar .xmp
+            Gravar
           </button>
           <button
             type="button"
             onClick={() => setShowSaveBar(false)}
             className="px-2 py-1.5 rounded text-xs text-zinc-400 active:text-zinc-200 shrink-0"
           >
-            Cancelar
+            ×
           </button>
         </form>
       )}
@@ -457,16 +612,16 @@ export const App: React.FC = () => {
       {showFolderBar && (
         <form
           onSubmit={handleApplyFolderConfig}
-          className="flex flex-col gap-2 px-3 py-2.5 bg-zinc-900/95 border-b border-zinc-800 shrink-0"
+          className="flex flex-col gap-2 px-2.5 py-2 bg-zinc-900/95 border-b border-zinc-800 shrink-0"
         >
           <div className="flex items-center gap-1.5">
             <select
               value={folderLocation}
               onChange={(e) => setFolderLocation(e.target.value as Directory)}
-              className="px-2 py-1.5 rounded bg-zinc-950 border border-zinc-800 text-xs text-zinc-200 focus:outline-none"
+              className="px-2 py-1.5 rounded bg-zinc-950 border border-zinc-800 text-xs text-zinc-200 focus:outline-none shrink-0"
             >
               <option value={Directory.Documents}>Documentos</option>
-              <option value={Directory.External}>Armazenamento App/SD</option>
+              <option value={Directory.External}>App/SD</option>
             </select>
 
             <input
@@ -481,7 +636,7 @@ export const App: React.FC = () => {
               type="submit"
               className="px-2.5 py-1.5 rounded text-xs font-medium bg-zinc-800 text-zinc-100 border border-zinc-700 active:bg-zinc-700 shrink-0"
             >
-              Definir
+              OK
             </button>
           </div>
 
@@ -489,15 +644,15 @@ export const App: React.FC = () => {
             <button
               type="button"
               onClick={() => presetInputRef.current?.click()}
-              className="px-2.5 py-1.5 rounded text-xs font-medium bg-zinc-100 text-zinc-950 active:bg-zinc-300"
+              className="px-2.5 py-1.5 rounded text-xs font-medium bg-zinc-100 text-zinc-950 active:bg-zinc-300 truncate"
             >
-              Importar arquivos (.xmp, .lrtemplate, .cube, .acv)
+              Importar presets (.xmp, .lrtemplate, .cube, .acv)
             </button>
 
             <button
               type="button"
               onClick={() => setShowFolderBar(false)}
-              className="px-2 py-1.5 rounded text-xs text-zinc-400 active:text-zinc-200"
+              className="px-2 py-1.5 rounded text-xs text-zinc-400 active:text-zinc-200 shrink-0"
             >
               Fechar
             </button>
@@ -506,6 +661,7 @@ export const App: React.FC = () => {
       )}
 
       <EditorCanvas
+        key={canvasKey}
         ref={canvasRef}
         image={image}
         editState={editState}
@@ -514,10 +670,10 @@ export const App: React.FC = () => {
         onError={handleError}
       />
 
-      <footer className="shrink-0 border-t border-zinc-800/80 bg-[#121214]">
+      <footer className="max-h-[42dvh] shrink-0 flex flex-col border-t border-zinc-800/80 bg-[#121214] pb-[env(safe-area-inset-bottom)] safe-bottom">
         {notice && (
           <div
-            className={`flex items-center justify-between gap-2 px-3 py-1.5 text-xs border-b border-zinc-800/60 ${
+            className={`shrink-0 flex items-center justify-between gap-2 px-3 py-1.5 text-xs border-b border-zinc-800/60 ${
               notice.type === 'error'
                 ? 'bg-red-950/40 text-red-300'
                 : 'bg-amber-950/30 text-amber-300'
@@ -535,9 +691,9 @@ export const App: React.FC = () => {
           </div>
         )}
 
-        <div className="max-h-56 overflow-y-auto">
+        <div className="flex-1 min-h-0 overflow-y-auto">
           {activeTab === 'presets' ? (
-            <div className="flex items-center gap-2 overflow-x-auto px-3 py-3">
+            <div className="flex items-center gap-2 overflow-x-auto no-scrollbar px-3 py-3">
               <button
                 type="button"
                 onClick={() => presetInputRef.current?.click()}
@@ -614,7 +770,7 @@ export const App: React.FC = () => {
           )}
         </div>
 
-        <nav className="grid grid-cols-2 border-t border-zinc-800/80">
+        <nav className="shrink-0 grid grid-cols-2 border-t border-zinc-800/80">
           <button
             type="button"
             onClick={() => setActiveTab('presets')}

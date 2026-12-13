@@ -3,11 +3,56 @@
 html,
 body,
 #root {
-  height: 100%;
+  height: 100dvh;
+  overflow: hidden;
   margin: 0;
   padding: 0;
   background-color: #121214;
   color: #f4f4f5;
   overscroll-behavior: none;
   -webkit-tap-highlight-color: transparent;
+}
+
+.safe-top {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.safe-bottom {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+input[type='range'].editor-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+}
+
+input[type='range'].editor-slider::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: 9999px;
+  background: #27272a;
+}
+
+input[type='range'].editor-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 9999px;
+  background: #f4f4f5;
+  margin-top: -6px;
+  border: 1px solid #18181b;
+}
+
+input[type='range'].editor-slider:disabled::-webkit-slider-thumb {
+  background: #71717a;
 }
