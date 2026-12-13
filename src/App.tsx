@@ -7,12 +7,16 @@ import { AdjustmentSliders, HslChannelKey } from './components/AdjustmentSliders
 import { EditorCanvas, EditorCanvasHandle } from './components/EditorCanvas';
 import {
   StoredPreset,
-  getPresetFolderConfig,
+  exportPresetToDocuments,
+  getSharedFolderPath,
+  getSharedStorageConsent,
   importPresetFiles,
+  importPresetsFromDocuments,
   listStoredPresets,
   removeStoredPreset,
   saveUserPreset,
-  setPresetFolderConfig,
+  setSharedFolderPath,
+  setSharedStorageConsent,
 } from './services/presetStorage';
 import { clearSession, loadSession, saveSession } from './services/sessionStorage';
 import { EditState, NumericEditKey, createDefaultEditState } from './types/editor';
@@ -21,6 +25,10 @@ interface Notice {
   type: 'warning' | 'error';
   text: string;
 }
+
+type PendingSharedAction =
+  | { type: 'export_preset'; presetName: string }
+  | { type: 'import_folder' };
 
 function blobToBase64(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -93,12 +101,8 @@ export const App: React.FC = () => {
   const [newPresetName, setNewPresetName] = useState('');
 
   const [showFolderBar, setShowFolderBar] = useState(false);
-  const [folderLocation, setFolderLocation] = useState<Directory>(
-    () => getPresetFolderConfig().directory,
-  );
-  const [folderPathInput, setFolderPathInput] = useState(
-    () => getPresetFolderConfig().folderPath,
-  );
+  const [folderPathInput, setFolderPathInput] = useState(() => getSharedFolderPath());
+  const [pendingSharedAction, setPendingSharedAction] = useState<PendingSharedAction | null>(null);
 
   const latestSessionRef = useRef({
     imageBlob,
@@ -120,15 +124,12 @@ export const App: React.FC = () => {
     }
   };
 
-  const reloadPresetsFromStorage = useCallback(async () => {
+  const reloadPresetsFromPrivateStorage = useCallback(async () => {
     try {
       const stored = await listStoredPresets();
       setPresets(stored);
-      const cfg = getPresetFolderConfig();
-      setFolderLocation(cfg.directory);
-      setFolderPathInput(cfg.folderPath);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Erro ao acessar pasta de presets.';
+      const msg = err instanceof Error ? err.message : 'Erro ao carregar presets internos.';
       setNotice({ type: 'error', text: msg });
     }
   }, []);
@@ -136,7 +137,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     let cancelled = false;
 
-    void reloadPresetsFromStorage();
+    void reloadPresetsFromPrivateStorage();
 
     void (async () => {
       try {
@@ -166,7 +167,7 @@ export const App: React.FC = () => {
           setImage(img);
         }
       } catch {
-        // Ignora rascunho inválido na inicialização
+        // Ignora sessão anterior inválida
       } finally {
         if (!cancelled) {
           sessionHydratedRef.current = true;
@@ -182,7 +183,7 @@ export const App: React.FC = () => {
         activeObjectUrlRef.current = null;
       }
     };
-  }, [reloadPresetsFromStorage]);
+  }, [reloadPresetsFromPrivateStorage]);
 
   useEffect(() => {
     if (!sessionHydratedRef.current) return;
@@ -354,15 +355,108 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleSavePresetSubmit = async (e: React.FormEvent) => {
+  const executeSharedAction = async (action: PendingSharedAction) => {
+    const normalizedPath = setSharedFolderPath(folderPathInput);
+    setFolderPathInput(normalizedPath);
+
+    try {
+      if (action.type === 'export_preset') {
+        const savedInternal = await saveUserPreset(action.presetName, editState);
+        setPresets((prev) => mergePresetLists(prev, [savedInternal]));
+        setActivePresetId(savedInternal.id);
+
+        const destination = await exportPresetToDocuments(
+          action.presetName,
+          editState,
+          normalizedPath,
+        );
+        setNewPresetName('');
+        setShowSaveBar(false);
+        setShowFolderBar(false);
+        setActiveTab('presets');
+        setNotice({ type: 'warning', text: `Preset exportado em ${destination}.` });
+      } else {
+        const { imported, errors } = await importPresetsFromDocuments(normalizedPath);
+        if (imported.length > 0) {
+          setPresets((prev) => mergePresetLists(prev, imported));
+          setActiveTab('presets');
+          setShowFolderBar(false);
+          setNotice({
+            type: 'warning',
+            text: `${imported.length} preset(s) importado(s) de Documents/${normalizedPath}.`,
+          });
+        } else if (errors.length === 0) {
+          setNotice({
+            type: 'warning',
+            text: `Nenhum preset encontrado em Documents/${normalizedPath}.`,
+          });
+        }
+        if (errors.length > 0) {
+          setNotice({ type: 'error', text: errors[0] });
+        }
+      }
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Operação na pasta compartilhada não permitida.';
+      setNotice({ type: 'error', text: msg });
+    }
+  };
+
+  const requestSharedStorageAction = (action: PendingSharedAction) => {
+    if (!Capacitor.isNativePlatform()) {
+      void executeSharedAction(action);
+      return;
+    }
+
+    const consent = getSharedStorageConsent();
+    if (consent === 'accepted') {
+      void executeSharedAction(action);
+      return;
+    }
+
+    setPendingSharedAction(action);
+  };
+
+  const handleConsentDecision = async (allowShared: boolean) => {
+    const action = pendingSharedAction;
+    setPendingSharedAction(null);
+
+    if (allowShared) {
+      setSharedStorageConsent('accepted');
+      if (action) {
+        await executeSharedAction(action);
+      }
+      return;
+    }
+
+    setSharedStorageConsent('private_only');
+    if (action?.type === 'export_preset') {
+      try {
+        const saved = await saveUserPreset(action.presetName, editState);
+        setPresets((prev) => mergePresetLists(prev, [saved]));
+        setActivePresetId(saved.id);
+        setNewPresetName('');
+        setShowSaveBar(false);
+        setActiveTab('presets');
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Falha ao salvar preset privado.';
+        setNotice({ type: 'error', text: msg });
+        return;
+      }
+    }
+    setNotice({
+      type: 'warning',
+      text: 'Usando apenas o armazenamento interno privado do app.',
+    });
+  };
+
+  const handleSavePresetPrivate = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = newPresetName.trim();
     if (!trimmed) return;
 
     try {
-      const saved = await saveUserPreset(trimmed, editState, {
-        downloadOnWeb: !Capacitor.isNativePlatform(),
-      });
+      const saved = await saveUserPreset(trimmed, editState);
       setPresets((prev) => mergePresetLists(prev, [saved]));
       setActivePresetId(saved.id);
       setNewPresetName('');
@@ -375,23 +469,12 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleApplyFolderConfig = async (e: React.FormEvent) => {
-    e.preventDefault();
-    try {
-      const updated = await setPresetFolderConfig({
-        directory: folderLocation,
-        folderPath: folderPathInput,
-      });
-      setFolderLocation(updated.directory);
-      setFolderPathInput(updated.folderPath);
-      const stored = await listStoredPresets();
-      setPresets(stored);
-      setShowFolderBar(false);
-      setNotice(null);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Não foi possível configurar a pasta.';
-      setNotice({ type: 'error', text: msg });
-    }
+  const handleExportPresetShared = () => {
+    const targetName =
+      newPresetName.trim() ||
+      presets.find((p) => p.id === activePresetId)?.name ||
+      `${photoName}-preset`;
+    requestSharedStorageAction({ type: 'export_preset', presetName: targetName });
   };
 
   const handleDeletePreset = async (preset: StoredPreset) => {
@@ -455,6 +538,7 @@ export const App: React.FC = () => {
       const outName = `${photoName}-editada-${Date.now()}.jpg`;
 
       if (Capacitor.isNativePlatform()) {
+        await Filesystem.checkPermissions();
         const base64Data = await blobToBase64(blob);
         const saved = await Filesystem.writeFile({
           path: outName,
@@ -578,9 +662,40 @@ export const App: React.FC = () => {
         />
       </header>
 
+      {pendingSharedAction && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="px-3 py-2.5 bg-zinc-900 border-b border-zinc-700 shrink-0 flex flex-col gap-2"
+        >
+          <p className="text-xs text-zinc-200 leading-relaxed">
+            Para ler ou exportar presets na pasta compartilhada Documentos (
+            <span className="text-zinc-100 font-medium">{folderPathInput}</span>), o app solicitará
+            permissão de armazenamento ao Android. Se preferir, você pode recusar e manter seus
+            presets apenas no armazenamento interno privado do app.
+          </p>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void handleConsentDecision(true)}
+              className="px-2.5 py-1.5 rounded text-xs font-medium bg-zinc-100 text-zinc-950 active:bg-zinc-300"
+            >
+              Permitir pasta compartilhada
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleConsentDecision(false)}
+              className="px-2.5 py-1.5 rounded text-xs font-medium bg-zinc-800 text-zinc-200 border border-zinc-700 active:bg-zinc-700"
+            >
+              Usar apenas armazenamento privado
+            </button>
+          </div>
+        </div>
+      )}
+
       {showSaveBar && (
         <form
-          onSubmit={handleSavePresetSubmit}
+          onSubmit={handleSavePresetPrivate}
           className="flex items-center gap-1.5 px-2.5 py-2 bg-zinc-900/95 border-b border-zinc-800 shrink-0"
         >
           <input
@@ -597,12 +712,20 @@ export const App: React.FC = () => {
             disabled={!newPresetName.trim()}
             className="px-2.5 py-1.5 rounded text-xs font-medium bg-zinc-100 text-zinc-950 disabled:opacity-40 shrink-0"
           >
-            Gravar
+            Salvar
+          </button>
+          <button
+            type="button"
+            disabled={!newPresetName.trim()}
+            onClick={handleExportPresetShared}
+            className="px-2.5 py-1.5 rounded text-xs font-medium bg-zinc-800 text-zinc-200 border border-zinc-700 active:bg-zinc-700 disabled:opacity-40 shrink-0"
+          >
+            Exportar preset
           </button>
           <button
             type="button"
             onClick={() => setShowSaveBar(false)}
-            className="px-2 py-1.5 rounded text-xs text-zinc-400 active:text-zinc-200 shrink-0"
+            className="px-1.5 py-1.5 rounded text-xs text-zinc-400 active:text-zinc-200 shrink-0"
           >
             ×
           </button>
@@ -610,54 +733,52 @@ export const App: React.FC = () => {
       )}
 
       {showFolderBar && (
-        <form
-          onSubmit={handleApplyFolderConfig}
-          className="flex flex-col gap-2 px-2.5 py-2 bg-zinc-900/95 border-b border-zinc-800 shrink-0"
-        >
+        <div className="flex flex-col gap-2 px-2.5 py-2 bg-zinc-900/95 border-b border-zinc-800 shrink-0">
           <div className="flex items-center gap-1.5">
-            <select
-              value={folderLocation}
-              onChange={(e) => setFolderLocation(e.target.value as Directory)}
-              className="px-2 py-1.5 rounded bg-zinc-950 border border-zinc-800 text-xs text-zinc-200 focus:outline-none shrink-0"
-            >
-              <option value={Directory.Documents}>Documentos</option>
-              <option value={Directory.External}>App/SD</option>
-            </select>
-
+            <span className="text-[11px] text-zinc-400 shrink-0">Documents/</span>
             <input
               type="text"
               value={folderPathInput}
               onChange={(e) => setFolderPathInput(e.target.value)}
+              onBlur={() => setFolderPathInput(setSharedFolderPath(folderPathInput))}
               placeholder="LuminaRaw/Presets"
               className="flex-1 min-w-0 px-2.5 py-1.5 rounded bg-zinc-950 border border-zinc-800 text-xs text-zinc-100 focus:outline-none focus:border-zinc-500 select-text"
             />
-
-            <button
-              type="submit"
-              className="px-2.5 py-1.5 rounded text-xs font-medium bg-zinc-800 text-zinc-100 border border-zinc-700 active:bg-zinc-700 shrink-0"
-            >
-              OK
-            </button>
-          </div>
-
-          <div className="flex items-center justify-between gap-2">
-            <button
-              type="button"
-              onClick={() => presetInputRef.current?.click()}
-              className="px-2.5 py-1.5 rounded text-xs font-medium bg-zinc-100 text-zinc-950 active:bg-zinc-300 truncate"
-            >
-              Importar presets (.xmp, .lrtemplate, .cube, .acv)
-            </button>
-
             <button
               type="button"
               onClick={() => setShowFolderBar(false)}
               className="px-2 py-1.5 rounded text-xs text-zinc-400 active:text-zinc-200 shrink-0"
             >
-              Fechar
+              ×
             </button>
           </div>
-        </form>
+
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar whitespace-nowrap">
+            <button
+              type="button"
+              onClick={() => presetInputRef.current?.click()}
+              className="px-2.5 py-1.5 rounded text-xs font-medium bg-zinc-100 text-zinc-950 active:bg-zinc-300 shrink-0"
+            >
+              Selecionar arquivos
+            </button>
+
+            <button
+              type="button"
+              onClick={() => requestSharedStorageAction({ type: 'import_folder' })}
+              className="px-2.5 py-1.5 rounded text-xs font-medium bg-zinc-800 text-zinc-200 border border-zinc-700 active:bg-zinc-700 shrink-0"
+            >
+              Importar da pasta
+            </button>
+
+            <button
+              type="button"
+              onClick={handleExportPresetShared}
+              className="px-2.5 py-1.5 rounded text-xs font-medium bg-zinc-800 text-zinc-200 border border-zinc-700 active:bg-zinc-700 shrink-0"
+            >
+              Exportar preset
+            </button>
+          </div>
+        </div>
       )}
 
       <EditorCanvas

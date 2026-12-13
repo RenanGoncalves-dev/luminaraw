@@ -14,10 +14,7 @@ export interface StoredPreset {
   result: PresetParseResult;
 }
 
-export interface PresetFolderConfig {
-  directory: Directory;
-  folderPath: string;
-}
+export type SharedStorageConsent = 'unset' | 'accepted' | 'private_only';
 
 interface WebStoredEntry {
   fileName: string;
@@ -26,8 +23,17 @@ interface WebStoredEntry {
   updatedAt: number;
 }
 
-const DEFAULT_FOLDER_PATH = 'LuminaRaw/Presets';
-const CONFIG_STORAGE_KEY = 'luminaraw:preset_folder_config';
+export class StoragePermissionDeniedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'StoragePermissionDeniedError';
+  }
+}
+
+const PRIVATE_PRESETS_DIR = 'Presets';
+const DEFAULT_SHARED_FOLDER = 'LuminaRaw/Presets';
+const SHARED_FOLDER_STORAGE_KEY = 'luminaraw:shared_folder_path';
+const CONSENT_STORAGE_KEY = 'luminaraw:shared_storage_consent';
 const WEB_PRESETS_STORAGE_KEY = 'luminaraw:stored_presets_v1';
 const SUPPORTED_EXTENSIONS = new Set(['.xmp', '.lrtemplate', '.cube', '.acv']);
 
@@ -57,7 +63,7 @@ function normalizeFolderPath(folderPath: string): string {
     .trim()
     .replace(/\\/g, '/')
     .replace(/^\/+|\/+$/g, '');
-  return normalized || DEFAULT_FOLDER_PATH;
+  return normalized || DEFAULT_SHARED_FOLDER;
 }
 
 function arrayBufferToBase64(buffer: ArrayBuffer): string {
@@ -128,104 +134,88 @@ function persistWebEntries(entries: Map<string, WebStoredEntry>): void {
     const serialized = JSON.stringify(Array.from(entries.values()));
     localStorage.setItem(WEB_PRESETS_STORAGE_KEY, serialized);
   } catch {
-    // Mantém em memória na sessão atual caso exceda a cota de 5MB do localStorage (ex: LUTs 64^3).
+    // Mantém em memória na sessão atual caso exceda a cota do localStorage
   }
 }
 
-export function getPresetFolderConfig(): PresetFolderConfig {
+export function getSharedStorageConsent(): SharedStorageConsent {
+  if (typeof localStorage === 'undefined') return 'unset';
+  const stored = localStorage.getItem(CONSENT_STORAGE_KEY);
+  if (stored === 'accepted' || stored === 'private_only') {
+    return stored;
+  }
+  return 'unset';
+}
+
+export function setSharedStorageConsent(consent: SharedStorageConsent): void {
+  if (typeof localStorage === 'undefined') return;
+  localStorage.setItem(CONSENT_STORAGE_KEY, consent);
+}
+
+export function getSharedFolderPath(): string {
   if (typeof localStorage !== 'undefined') {
-    try {
-      const raw = localStorage.getItem(CONFIG_STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw) as Partial<PresetFolderConfig>;
-        const directory = parsed.directory ?? Directory.Documents;
-        const folderPath = normalizeFolderPath(parsed.folderPath ?? DEFAULT_FOLDER_PATH);
-        return { directory, folderPath };
-      }
-    } catch {
-      // Usa configuração padrão
-    }
+    const stored = localStorage.getItem(SHARED_FOLDER_STORAGE_KEY);
+    if (stored) return normalizeFolderPath(stored);
   }
-
-  return {
-    directory: Directory.Documents,
-    folderPath: DEFAULT_FOLDER_PATH,
-  };
+  return DEFAULT_SHARED_FOLDER;
 }
 
-export async function setPresetFolderConfig(
-  nextConfig: Partial<PresetFolderConfig>,
-): Promise<PresetFolderConfig> {
-  const current = getPresetFolderConfig();
-  const updated: PresetFolderConfig = {
-    directory: nextConfig.directory ?? current.directory,
-    folderPath: normalizeFolderPath(nextConfig.folderPath ?? current.folderPath),
-  };
-
+export function setSharedFolderPath(folderPath: string): string {
+  const normalized = normalizeFolderPath(folderPath);
   if (typeof localStorage !== 'undefined') {
-    localStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify(updated));
+    localStorage.setItem(SHARED_FOLDER_STORAGE_KEY, normalized);
   }
-
-  await ensurePresetDirectory();
-  return updated;
+  return normalized;
 }
 
-async function ensureNativePermissions(): Promise<void> {
-  try {
-    const status = await Filesystem.checkPermissions();
-    if (status.publicStorage !== 'granted') {
-      await Filesystem.requestPermissions();
-    }
-  } catch {
-    // Android 13+ Scoped Storage permite acesso a pastas próprias em Documents sem permissão legada.
+async function checkFilesystemStatus(
+  directory: Directory,
+  userInitiatedSharedAction: boolean,
+): Promise<void> {
+  if (!Capacitor.isNativePlatform()) return;
+
+  const status = await Filesystem.checkPermissions();
+
+  if (directory === Directory.Data || directory === Directory.Cache) {
+    return;
+  }
+
+  if (status.publicStorage === 'granted') {
+    return;
+  }
+
+  if (!userInitiatedSharedAction) {
+    throw new StoragePermissionDeniedError(
+      'Permissão de armazenamento compartilhado não concedida.',
+    );
+  }
+
+  const requested = await Filesystem.requestPermissions();
+  if (requested.publicStorage !== 'granted') {
+    throw new StoragePermissionDeniedError(
+      'Permissão de armazenamento negada. Seus presets continuam protegidos no armazenamento interno privado do app.',
+    );
   }
 }
 
-export async function ensurePresetDirectory(): Promise<PresetFolderConfig> {
-  const config = getPresetFolderConfig();
-  if (!Capacitor.isNativePlatform()) {
-    return config;
-  }
-
-  await ensureNativePermissions();
+async function ensureDirectoryExists(
+  directory: Directory,
+  folderPath: string,
+  userInitiatedSharedAction: boolean,
+): Promise<void> {
+  await checkFilesystemStatus(directory, userInitiatedSharedAction);
 
   try {
     await Filesystem.mkdir({
-      path: config.folderPath,
-      directory: config.directory,
+      path: folderPath,
+      directory,
       recursive: true,
     });
-    return config;
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    if (/exist/i.test(msg)) {
-      return config;
+    if (!/exist/i.test(msg)) {
+      throw err;
     }
-
-    if (config.directory === Directory.Documents) {
-      const fallback: PresetFolderConfig = {
-        directory: Directory.External,
-        folderPath: config.folderPath,
-      };
-      try {
-        await Filesystem.mkdir({
-          path: fallback.folderPath,
-          directory: fallback.directory,
-          recursive: true,
-        });
-      } catch (fallbackErr) {
-        const fbMsg = fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr);
-        if (!/exist/i.test(fbMsg)) {
-          throw fallbackErr;
-        }
-      }
-      if (typeof localStorage !== 'undefined') {
-        localStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify(fallback));
-      }
-      return fallback;
-    }
-
-    throw err;
   }
 }
 
@@ -261,23 +251,23 @@ export async function listStoredPresets(): Promise<StoredPreset[]> {
         presets.push(
           buildStoredPreset(
             entry.fileName,
-            `${DEFAULT_FOLDER_PATH}/${entry.fileName}`,
+            `${PRIVATE_PRESETS_DIR}/${entry.fileName}`,
             entry.updatedAt,
             result,
           ),
         );
       } catch {
-        // Ignora arquivos corrompidos sem bloquear o carregamento da pasta
+        // Ignora entrada corrompida
       }
     }
 
     return presets.sort((a, b) => a.name.localeCompare(b.name));
   }
 
-  const config = await ensurePresetDirectory();
+  await ensureDirectoryExists(Directory.Data, PRIVATE_PRESETS_DIR, false);
   const dirListing = await Filesystem.readdir({
-    path: config.folderPath,
-    directory: config.directory,
+    path: PRIVATE_PRESETS_DIR,
+    directory: Directory.Data,
   });
 
   const presets: StoredPreset[] = [];
@@ -287,12 +277,12 @@ export async function listStoredPresets(): Promise<StoredPreset[]> {
     const ext = getExtension(fileInfo.name);
     if (!SUPPORTED_EXTENSIONS.has(ext)) continue;
 
-    const fullPath = `${config.folderPath}/${fileInfo.name}`;
+    const fullPath = `${PRIVATE_PRESETS_DIR}/${fileInfo.name}`;
     try {
       if (ext === '.acv') {
         const readRes = await Filesystem.readFile({
           path: fullPath,
-          directory: config.directory,
+          directory: Directory.Data,
         });
         const buffer =
           typeof readRes.data === 'string'
@@ -303,7 +293,7 @@ export async function listStoredPresets(): Promise<StoredPreset[]> {
       } else {
         const readRes = await Filesystem.readFile({
           path: fullPath,
-          directory: config.directory,
+          directory: Directory.Data,
           encoding: Encoding.UTF8,
         });
         const text = typeof readRes.data === 'string' ? readRes.data : await readRes.data.text();
@@ -311,7 +301,7 @@ export async function listStoredPresets(): Promise<StoredPreset[]> {
         presets.push(buildStoredPreset(fileInfo.name, fullPath, fileInfo.mtime || Date.now(), result));
       }
     } catch {
-      // Ignora arquivo inválido na pasta
+      // Ignora arquivo inválido
     }
   }
 
@@ -321,13 +311,13 @@ export async function listStoredPresets(): Promise<StoredPreset[]> {
 export async function saveUserPreset(
   presetName: string,
   state: EditState,
-  options?: { downloadOnWeb?: boolean },
 ): Promise<StoredPreset> {
   const baseName = sanitizeBaseName(stripExtension(presetName));
   const fileName = `${baseName}.xmp`;
   const xmpContent = serializeToXmp(baseName, state);
   const parsedResult = parsePresetFile(fileName, xmpContent);
   const now = Date.now();
+  const privatePath = `${PRIVATE_PRESETS_DIR}/${fileName}`;
 
   if (!Capacitor.isNativePlatform()) {
     const entries = loadWebEntries();
@@ -338,40 +328,125 @@ export async function saveUserPreset(
       updatedAt: now,
     });
     persistWebEntries(entries);
-
-    if (options?.downloadOnWeb) {
-      triggerBrowserFileDownload(fileName, xmpContent, 'application/rdf+xml;charset=utf-8');
-    }
-
-    return buildStoredPreset(fileName, `${DEFAULT_FOLDER_PATH}/${fileName}`, now, parsedResult);
+    return buildStoredPreset(fileName, privatePath, now, parsedResult);
   }
 
-  const config = await ensurePresetDirectory();
-  const fullPath = `${config.folderPath}/${fileName}`;
+  await ensureDirectoryExists(Directory.Data, PRIVATE_PRESETS_DIR, false);
 
   await Filesystem.writeFile({
-    path: fullPath,
+    path: privatePath,
     data: xmpContent,
-    directory: config.directory,
+    directory: Directory.Data,
     encoding: Encoding.UTF8,
     recursive: true,
   });
 
-  return buildStoredPreset(fileName, fullPath, now, parsedResult);
+  return buildStoredPreset(fileName, privatePath, now, parsedResult);
 }
 
-export async function exportPresetXmp(presetName: string, state: EditState): Promise<string | null> {
-  const saved = await saveUserPreset(presetName, state, { downloadOnWeb: true });
+export async function exportPresetToDocuments(
+  presetName: string,
+  state: EditState,
+  customSubpath?: string,
+): Promise<string> {
+  const baseName = sanitizeBaseName(stripExtension(presetName));
+  const fileName = `${baseName}.xmp`;
+  const xmpContent = serializeToXmp(baseName, state);
+
   if (!Capacitor.isNativePlatform()) {
-    return null;
+    triggerBrowserFileDownload(fileName, xmpContent, 'application/rdf+xml;charset=utf-8');
+    return fileName;
   }
 
-  const config = getPresetFolderConfig();
-  const uriRes = await Filesystem.getUri({
-    path: saved.path,
-    directory: config.directory,
+  const folderPath = customSubpath ? setSharedFolderPath(customSubpath) : getSharedFolderPath();
+  await ensureDirectoryExists(Directory.Documents, folderPath, true);
+
+  const sharedPath = `${folderPath}/${fileName}`;
+  await Filesystem.writeFile({
+    path: sharedPath,
+    data: xmpContent,
+    directory: Directory.Documents,
+    encoding: Encoding.UTF8,
+    recursive: true,
   });
-  return uriRes.uri;
+
+  return `Documents/${sharedPath}`;
+}
+
+export async function importPresetsFromDocuments(
+  customSubpath?: string,
+): Promise<{ imported: StoredPreset[]; errors: string[] }> {
+  const imported: StoredPreset[] = [];
+  const errors: string[] = [];
+
+  if (!Capacitor.isNativePlatform()) {
+    return { imported, errors };
+  }
+
+  const folderPath = customSubpath ? setSharedFolderPath(customSubpath) : getSharedFolderPath();
+  await ensureDirectoryExists(Directory.Documents, folderPath, true);
+  await ensureDirectoryExists(Directory.Data, PRIVATE_PRESETS_DIR, false);
+
+  const dirListing = await Filesystem.readdir({
+    path: folderPath,
+    directory: Directory.Documents,
+  });
+
+  for (const fileInfo of dirListing.files) {
+    if (fileInfo.type === 'directory') continue;
+    const ext = getExtension(fileInfo.name);
+    if (!SUPPORTED_EXTENSIONS.has(ext)) continue;
+
+    const sharedPath = `${folderPath}/${fileInfo.name}`;
+    const safeFileName = `${sanitizeBaseName(stripExtension(fileInfo.name))}${ext}`;
+    const privatePath = `${PRIVATE_PRESETS_DIR}/${safeFileName}`;
+    const now = Date.now();
+
+    try {
+      if (ext === '.acv') {
+        const readRes = await Filesystem.readFile({
+          path: sharedPath,
+          directory: Directory.Documents,
+        });
+        const base64 =
+          typeof readRes.data === 'string'
+            ? readRes.data
+            : arrayBufferToBase64(await readRes.data.arrayBuffer());
+        const result = parsePresetFile(safeFileName, base64ToArrayBuffer(base64));
+
+        await Filesystem.writeFile({
+          path: privatePath,
+          data: base64,
+          directory: Directory.Data,
+          recursive: true,
+        });
+
+        imported.push(buildStoredPreset(safeFileName, privatePath, now, result));
+      } else {
+        const readRes = await Filesystem.readFile({
+          path: sharedPath,
+          directory: Directory.Documents,
+          encoding: Encoding.UTF8,
+        });
+        const text = typeof readRes.data === 'string' ? readRes.data : await readRes.data.text();
+        const result = parsePresetFile(safeFileName, text);
+
+        await Filesystem.writeFile({
+          path: privatePath,
+          data: text,
+          directory: Directory.Data,
+          encoding: Encoding.UTF8,
+          recursive: true,
+        });
+
+        imported.push(buildStoredPreset(safeFileName, privatePath, now, result));
+      }
+    } catch (err) {
+      errors.push(err instanceof Error ? err.message : `Falha ao ler "${fileInfo.name}".`);
+    }
+  }
+
+  return { imported, errors };
 }
 
 export async function importPresetFiles(
@@ -386,7 +461,9 @@ export async function importPresetFiles(
   }
 
   const isNative = Capacitor.isNativePlatform();
-  const config = isNative ? await ensurePresetDirectory() : getPresetFolderConfig();
+  if (isNative) {
+    await ensureDirectoryExists(Directory.Data, PRIVATE_PRESETS_DIR, false);
+  }
   const webEntries = !isNative ? loadWebEntries() : null;
 
   for (const file of fileArray) {
@@ -398,7 +475,7 @@ export async function importPresetFiles(
 
     try {
       const safeFileName = `${sanitizeBaseName(stripExtension(file.name))}${ext}`;
-      const fullPath = `${config.folderPath}/${safeFileName}`;
+      const privatePath = `${PRIVATE_PRESETS_DIR}/${safeFileName}`;
       const now = Date.now();
 
       if (ext === '.acv') {
@@ -408,9 +485,9 @@ export async function importPresetFiles(
 
         if (isNative) {
           await Filesystem.writeFile({
-            path: fullPath,
+            path: privatePath,
             data: base64,
-            directory: config.directory,
+            directory: Directory.Data,
             recursive: true,
           });
         } else if (webEntries) {
@@ -422,16 +499,16 @@ export async function importPresetFiles(
           });
         }
 
-        imported.push(buildStoredPreset(safeFileName, fullPath, now, result));
+        imported.push(buildStoredPreset(safeFileName, privatePath, now, result));
       } else {
         const text = await file.text();
         const result = parsePresetFile(safeFileName, text);
 
         if (isNative) {
           await Filesystem.writeFile({
-            path: fullPath,
+            path: privatePath,
             data: text,
-            directory: config.directory,
+            directory: Directory.Data,
             encoding: Encoding.UTF8,
             recursive: true,
           });
@@ -444,7 +521,7 @@ export async function importPresetFiles(
           });
         }
 
-        imported.push(buildStoredPreset(safeFileName, fullPath, now, result));
+        imported.push(buildStoredPreset(safeFileName, privatePath, now, result));
       }
     } catch (err) {
       errors.push(err instanceof Error ? err.message : `Erro ao importar "${file.name}".`);
@@ -471,14 +548,14 @@ export async function removeStoredPreset(presetOrFileName: StoredPreset | string
     return;
   }
 
-  const config = getPresetFolderConfig();
+  await checkFilesystemStatus(Directory.Data, false);
   const targetPath =
     typeof presetOrFileName === 'object' && presetOrFileName.path
       ? presetOrFileName.path
-      : `${config.folderPath}/${fileName}`;
+      : `${PRIVATE_PRESETS_DIR}/${fileName}`;
 
   await Filesystem.deleteFile({
     path: targetPath,
-    directory: config.directory,
+    directory: Directory.Data,
   });
 }
