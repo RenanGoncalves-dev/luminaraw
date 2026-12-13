@@ -165,7 +165,7 @@ export const AdjustmentSliders: React.FC<AdjustmentSlidersProps> = ({
 
   return (
     <div className="flex flex-col touch-manipulation">
-      <div className="sticky top-0 z-10 flex items-center gap-1.5 overflow-x-auto px-3 py-2 bg-[#121214] border-b border-zinc-800/70">
+      <div className="sticky top-0 z-10 flex items-center gap-1.5 overflow-x-auto no-scrollbar whitespace-nowrap px-3 py-2 bg-[#121214] border-b border-zinc-800/70">
         {CATEGORIES.map((category) => {
           const isSelected = category.id === activeCategory;
           const modified = isCategoryModified(category);
@@ -195,8 +195,8 @@ export const AdjustmentSliders: React.FC<AdjustmentSlidersProps> = ({
       </div>
 
       {currentCategory.isHsl ? (
-        <div className="flex flex-col gap-2.5 px-3.5 py-2.5">
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+        <div className="flex flex-col gap-2 px-3.5 py-2">
+          <div className="flex overflow-x-auto no-scrollbar whitespace-nowrap gap-1.5 pb-1">
             {HSL_COLORS.map((band, idx) => {
               const selected = idx === selectedHslBand;
               const modified = isBandModified(idx);
@@ -206,7 +206,7 @@ export const AdjustmentSliders: React.FC<AdjustmentSlidersProps> = ({
                   key={band.label}
                   type="button"
                   onClick={() => setSelectedHslBand(idx)}
-                  className={`shrink-0 flex items-center gap-1.5 px-2 py-1 rounded border text-[11px] transition-colors ${
+                  className={`shrink-0 flex items-center gap-1.5 px-2.5 py-1 rounded border text-[11px] transition-colors ${
                     selected
                       ? 'border-zinc-300 bg-zinc-800 text-zinc-100 font-medium'
                       : 'border-zinc-800 bg-zinc-900/70 text-zinc-400 active:bg-zinc-800'
@@ -223,14 +223,14 @@ export const AdjustmentSliders: React.FC<AdjustmentSlidersProps> = ({
             })}
           </div>
 
-          <div className="flex flex-col gap-2">
+          <div className="flex flex-col gap-1">
             {HSL_CHANNELS.map(({ key, label }) => {
               const value = editState[key][selectedHslBand] ?? 0;
               const isModified = Math.abs(value) > 1e-4;
               const tapId = `${key}-${selectedHslBand}`;
 
               return (
-                <div key={key} className="grid grid-cols-[7.25rem_1fr_3rem] items-center gap-2.5">
+                <div key={key} className="grid grid-cols-[6.75rem_1fr_2.75rem] items-center gap-2">
                   <button
                     type="button"
                     onPointerUp={() =>
@@ -240,7 +240,7 @@ export const AdjustmentSliders: React.FC<AdjustmentSlidersProps> = ({
                       lastTapRef.current = { id: '', time: 0 };
                       onHslChange(key, selectedHslBand, 0);
                     }}
-                    className={`text-left text-xs truncate py-0.5 ${
+                    className={`text-left text-xs truncate py-1 ${
                       isModified ? 'text-zinc-100 font-medium' : 'text-zinc-400'
                     }`}
                   >
@@ -257,7 +257,7 @@ export const AdjustmentSliders: React.FC<AdjustmentSlidersProps> = ({
                     onChange={(e) =>
                       onHslChange(key, selectedHslBand, Number.parseFloat(e.target.value))
                     }
-                    className="w-full h-1.5 accent-zinc-200 bg-zinc-800 rounded-lg cursor-pointer"
+                    className="editor-slider w-full h-8 touch-pan-y cursor-pointer"
                   />
 
                   <span className="text-right text-xs tabular-nums text-zinc-400">
@@ -269,13 +269,13 @@ export const AdjustmentSliders: React.FC<AdjustmentSlidersProps> = ({
           </div>
         </div>
       ) : (
-        <div className="flex flex-col gap-2 px-3.5 py-2.5">
+        <div className="flex flex-col gap-1 px-3.5 py-2">
           {currentCategory.sliders.map(({ key, label, min, max, step, decimals, suffix }) => {
             const value = editState[key];
             const isModified = Math.abs(value) > 1e-4;
 
             return (
-              <div key={key} className="grid grid-cols-[7.25rem_1fr_3rem] items-center gap-2.5">
+              <div key={key} className="grid grid-cols-[6.75rem_1fr_2.75rem] items-center gap-2">
                 <button
                   type="button"
                   onPointerUp={() => handleLabelTap(key, () => onChange(key, 0))}
@@ -283,7 +283,7 @@ export const AdjustmentSliders: React.FC<AdjustmentSlidersProps> = ({
                     lastTapRef.current = { id: '', time: 0 };
                     onChange(key, 0);
                   }}
-                  className={`text-left text-xs truncate py-0.5 ${
+                  className={`text-left text-xs truncate py-1 ${
                     isModified ? 'text-zinc-100 font-medium' : 'text-zinc-400'
                   }`}
                 >
@@ -298,7 +298,7 @@ export const AdjustmentSliders: React.FC<AdjustmentSlidersProps> = ({
                   value={value}
                   aria-label={label}
                   onChange={(e) => onChange(key, Number.parseFloat(e.target.value))}
-                  className="w-full h-1.5 accent-zinc-200 bg-zinc-800 rounded-lg cursor-pointer"
+                  className="editor-slider w-full h-8 touch-pan-y cursor-pointer"
                 />
 
                 <span className="text-right text-xs tabular-nums text-zinc-400">
@@ -310,7 +310,7 @@ export const AdjustmentSliders: React.FC<AdjustmentSlidersProps> = ({
 
           {currentCategory.includeLut && (
             <div
-              className={`grid grid-cols-[7.25rem_1fr_3rem] items-center gap-2.5 ${
+              className={`grid grid-cols-[6.75rem_1fr_2.75rem] items-center gap-2 ${
                 hasLut ? 'opacity-100' : 'opacity-45'
               }`}
             >
@@ -321,7 +321,7 @@ export const AdjustmentSliders: React.FC<AdjustmentSlidersProps> = ({
                   lastTapRef.current = { id: '', time: 0 };
                   onLutIntensityChange(0);
                 }}
-                className={`text-left text-xs truncate py-0.5 ${
+                className={`text-left text-xs truncate py-1 ${
                   hasLut && lutPercent > 0 ? 'text-zinc-100 font-medium' : 'text-zinc-400'
                 }`}
               >
@@ -337,7 +337,7 @@ export const AdjustmentSliders: React.FC<AdjustmentSlidersProps> = ({
                 disabled={!hasLut}
                 aria-label="Intensidade da LUT"
                 onChange={(e) => onLutIntensityChange(Number.parseFloat(e.target.value))}
-                className="w-full h-1.5 accent-zinc-200 bg-zinc-800 rounded-lg cursor-pointer disabled:cursor-not-allowed"
+                className="editor-slider w-full h-8 touch-pan-y cursor-pointer disabled:cursor-not-allowed"
               />
 
               <span className="text-right text-xs tabular-nums text-zinc-400">{lutPercent}%</span>
