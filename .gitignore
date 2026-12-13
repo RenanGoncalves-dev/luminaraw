@@ -1,0 +1,10 @@
+node_modules/
+dist/
+releases/
+android/app/build/
+android/build/
+android/.gradle/
+android/local.properties
+.env
+.env.*
+*.log

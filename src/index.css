@@ -1,0 +1,13 @@
+@import "tailwindcss";
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: #121214;
+  color: #f4f4f5;
+  overscroll-behavior: none;
+  -webkit-tap-highlight-color: transparent;
+}
