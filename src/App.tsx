@@ -1,10 +1,20 @@
 import { Capacitor } from '@capacitor/core';
-import { Directory, Filesystem } from '@capacitor/filesystem';
-import { Share } from '@capacitor/share';
-import { Download, FolderOpen, ImagePlus, Plus, RotateCcw, Trash2 } from 'lucide-react';
+import {
+  BookmarkPlus,
+  Check,
+  Download,
+  FolderInput,
+  ImagePlus,
+  MoreHorizontal,
+  Plus,
+  RotateCcw,
+  Trash2,
+  X,
+} from 'lucide-react';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AdjustmentSliders, HslChannelKey } from './components/AdjustmentSliders';
 import { EditorCanvas, EditorCanvasHandle } from './components/EditorCanvas';
+import { ExportImageFormat, exportEditedImage } from './services/imageExportService';
 import {
   StoredPreset,
   exportPresetToDocuments,
@@ -15,13 +25,12 @@ import {
   listStoredPresets,
   removeStoredPreset,
   saveUserPreset,
-  setSharedFolderPath,
   setSharedStorageConsent,
 } from './services/presetStorage';
 import { clearSession, loadSession, saveSession } from './services/sessionStorage';
 import { EditState, NumericEditKey, createDefaultEditState } from './types/editor';
 
-interface Notice {
+interface PillNotice {
   type: 'warning' | 'error';
   text: string;
 }
@@ -30,25 +39,14 @@ type PendingSharedAction =
   | { type: 'export_preset'; presetName: string }
   | { type: 'import_folder' };
 
-function blobToBase64(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onloadend = () => {
-      if (typeof reader.result !== 'string') {
-        reject(new Error('Falha ao converter imagem exportada.'));
-        return;
-      }
-      const commaIndex = reader.result.indexOf(',');
-      resolve(commaIndex >= 0 ? reader.result.slice(commaIndex + 1) : reader.result);
-    };
-    reader.onerror = () => reject(new Error('Erro ao preparar arquivo para exportação.'));
-    reader.readAsDataURL(blob);
-  });
-}
-
 function stripExtension(fileName: string): string {
   const dot = fileName.lastIndexOf('.');
   return dot > 0 ? fileName.slice(0, dot) : fileName;
+}
+
+function formatBadgeLabel(ext: string): string {
+  const raw = ext.replace(/^\./, '').toUpperCase();
+  return raw === 'LRTEMPLATE' ? 'LRT' : raw || 'XMP';
 }
 
 function decodeBlobToImage(blob: Blob): Promise<{ img: HTMLImageElement; url: string }> {
@@ -81,7 +79,7 @@ export const App: React.FC = () => {
   const photoInputRef = useRef<HTMLInputElement | null>(null);
   const presetInputRef = useRef<HTMLInputElement | null>(null);
   const activeObjectUrlRef = useRef<string | null>(null);
-  const holdDeleteTimerRef = useRef<number | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
   const sessionHydratedRef = useRef(false);
 
   const [canvasKey, setCanvasKey] = useState(0);
@@ -92,16 +90,16 @@ export const App: React.FC = () => {
   const [lutIntensity, setLutIntensity] = useState(1);
   const [presets, setPresets] = useState<StoredPreset[]>([]);
   const [activePresetId, setActivePresetId] = useState<string | null>(null);
-  const [armedDeleteId, setArmedDeleteId] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'presets' | 'ajustes'>('ajustes');
-  const [notice, setNotice] = useState<Notice | null>(null);
+
+  const [notice, setNotice] = useState<PillNotice | null>(null);
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
 
-  const [showSaveBar, setShowSaveBar] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [savePresetModalOpen, setSavePresetModalOpen] = useState(false);
+  const [exportModalOpen, setExportModalOpen] = useState(false);
   const [newPresetName, setNewPresetName] = useState('');
-
-  const [showFolderBar, setShowFolderBar] = useState(false);
-  const [folderPathInput, setFolderPathInput] = useState(() => getSharedFolderPath());
   const [pendingSharedAction, setPendingSharedAction] = useState<PendingSharedAction | null>(null);
 
   const latestSessionRef = useRef({
@@ -117,19 +115,23 @@ export const App: React.FC = () => {
     lutIntensity,
   };
 
-  const clearHoldDeleteTimer = () => {
-    if (holdDeleteTimerRef.current !== null) {
-      window.clearTimeout(holdDeleteTimerRef.current);
-      holdDeleteTimerRef.current = null;
+  const showToast = useCallback((msg: string) => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
     }
-  };
+    setToastMessage(msg);
+    toastTimerRef.current = window.setTimeout(() => {
+      setToastMessage(null);
+      toastTimerRef.current = null;
+    }, 4500);
+  }, []);
 
   const reloadPresetsFromPrivateStorage = useCallback(async () => {
     try {
       const stored = await listStoredPresets();
       setPresets(stored);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Erro ao carregar presets internos.';
+      const msg = err instanceof Error ? err.message : 'Erro ao carregar presets.';
       setNotice({ type: 'error', text: msg });
     }
   }, []);
@@ -167,7 +169,7 @@ export const App: React.FC = () => {
           setImage(img);
         }
       } catch {
-        // Ignora sessão anterior inválida
+        // Ignora rascunho anterior inválido
       } finally {
         if (!cancelled) {
           sessionHydratedRef.current = true;
@@ -177,7 +179,9 @@ export const App: React.FC = () => {
 
     return () => {
       cancelled = true;
-      clearHoldDeleteTimer();
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
       if (activeObjectUrlRef.current) {
         URL.revokeObjectURL(activeObjectUrlRef.current);
         activeObjectUrlRef.current = null;
@@ -253,7 +257,6 @@ export const App: React.FC = () => {
 
   const applyPreset = useCallback((preset: StoredPreset) => {
     setActivePresetId(preset.id);
-    setArmedDeleteId(null);
 
     setEditState((prev) => {
       if (preset.extension === '.cube') {
@@ -330,7 +333,6 @@ export const App: React.FC = () => {
     if (imported.length > 0) {
       setPresets((prev) => mergePresetLists(prev, imported));
       setActiveTab('presets');
-      setShowFolderBar(false);
 
       if (imported.length === 1) {
         applyPreset(imported[0]);
@@ -342,11 +344,12 @@ export const App: React.FC = () => {
             text:
               withWarnings.length === 1
                 ? `${withWarnings[0].name}: ${withWarnings[0].result.warnings.join(' · ')}`
-                : `${withWarnings.length} presets com tags ignoradas.`,
+                : `${withWarnings.length} presets com tags ignoradas`,
           });
         } else if (errors.length === 0) {
           setNotice(null);
         }
+        showToast(`${imported.length} presets importados`);
       }
     }
 
@@ -356,8 +359,7 @@ export const App: React.FC = () => {
   };
 
   const executeSharedAction = async (action: PendingSharedAction) => {
-    const normalizedPath = setSharedFolderPath(folderPathInput);
-    setFolderPathInput(normalizedPath);
+    const sharedPath = getSharedFolderPath();
 
     try {
       if (action.type === 'export_preset') {
@@ -368,27 +370,22 @@ export const App: React.FC = () => {
         const destination = await exportPresetToDocuments(
           action.presetName,
           editState,
-          normalizedPath,
+          sharedPath,
         );
         setNewPresetName('');
-        setShowSaveBar(false);
-        setShowFolderBar(false);
+        setSavePresetModalOpen(false);
         setActiveTab('presets');
-        setNotice({ type: 'warning', text: `Preset exportado em ${destination}.` });
+        showToast(`Preset exportado em ${destination}`);
       } else {
-        const { imported, errors } = await importPresetsFromDocuments(normalizedPath);
+        const { imported, errors } = await importPresetsFromDocuments(sharedPath);
         if (imported.length > 0) {
           setPresets((prev) => mergePresetLists(prev, imported));
           setActiveTab('presets');
-          setShowFolderBar(false);
-          setNotice({
-            type: 'warning',
-            text: `${imported.length} preset(s) importado(s) de Documents/${normalizedPath}.`,
-          });
+          showToast(`${imported.length} preset(s) lido(s) de Documents/${sharedPath}`);
         } else if (errors.length === 0) {
           setNotice({
             type: 'warning',
-            text: `Nenhum preset encontrado em Documents/${normalizedPath}.`,
+            text: `Nenhum preset encontrado em Documents/${sharedPath}`,
           });
         }
         if (errors.length > 0) {
@@ -408,8 +405,7 @@ export const App: React.FC = () => {
       return;
     }
 
-    const consent = getSharedStorageConsent();
-    if (consent === 'accepted') {
+    if (getSharedStorageConsent() === 'accepted') {
       void executeSharedAction(action);
       return;
     }
@@ -436,18 +432,15 @@ export const App: React.FC = () => {
         setPresets((prev) => mergePresetLists(prev, [saved]));
         setActivePresetId(saved.id);
         setNewPresetName('');
-        setShowSaveBar(false);
+        setSavePresetModalOpen(false);
         setActiveTab('presets');
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Falha ao salvar preset privado.';
+        const msg = err instanceof Error ? err.message : 'Falha ao salvar preset.';
         setNotice({ type: 'error', text: msg });
         return;
       }
     }
-    setNotice({
-      type: 'warning',
-      text: 'Usando apenas o armazenamento interno privado do app.',
-    });
+    showToast('Mantendo apenas armazenamento privado do app');
   };
 
   const handleSavePresetPrivate = async (e: React.FormEvent) => {
@@ -460,21 +453,13 @@ export const App: React.FC = () => {
       setPresets((prev) => mergePresetLists(prev, [saved]));
       setActivePresetId(saved.id);
       setNewPresetName('');
-      setShowSaveBar(false);
+      setSavePresetModalOpen(false);
       setActiveTab('presets');
-      setNotice(null);
+      showToast(`Preset "${saved.name}" salvo`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Falha ao salvar preset.';
       setNotice({ type: 'error', text: msg });
     }
-  };
-
-  const handleExportPresetShared = () => {
-    const targetName =
-      newPresetName.trim() ||
-      presets.find((p) => p.id === activePresetId)?.name ||
-      `${photoName}-preset`;
-    requestSharedStorageAction({ type: 'export_preset', presetName: targetName });
   };
 
   const handleDeletePreset = async (preset: StoredPreset) => {
@@ -483,9 +468,6 @@ export const App: React.FC = () => {
       setPresets((prev) => prev.filter((item) => item.id !== preset.id));
       if (activePresetId === preset.id) {
         setActivePresetId(null);
-      }
-      if (armedDeleteId === preset.id) {
-        setArmedDeleteId(null);
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Falha ao remover preset.';
@@ -509,11 +491,11 @@ export const App: React.FC = () => {
   );
 
   const handleReset = async () => {
+    setMenuOpen(false);
     const defaults = createDefaultEditState();
     setEditState(defaults);
     setLutIntensity(1);
     setActivePresetId(null);
-    setArmedDeleteId(null);
     setNotice(null);
     canvasRef.current?.resetViewport();
 
@@ -527,44 +509,23 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleExport = async () => {
+  const handleExportConfirm = async (format: ExportImageFormat) => {
     if (!image || !canvasRef.current || exporting) return;
 
+    setExportModalOpen(false);
     setExporting(true);
     setNotice(null);
 
     try {
-      const blob = await canvasRef.current.exportImage('image/jpeg', 0.95);
-      const outName = `${photoName}-editada-${Date.now()}.jpg`;
-
-      if (Capacitor.isNativePlatform()) {
-        await Filesystem.checkPermissions();
-        const base64Data = await blobToBase64(blob);
-        const saved = await Filesystem.writeFile({
-          path: outName,
-          data: base64Data,
-          directory: Directory.Cache,
-        });
-
-        await Share.share({
-          title: outName,
-          url: saved.uri,
-        });
-      } else {
-        const downloadUrl = URL.createObjectURL(blob);
-        const anchor = document.createElement('a');
-        anchor.href = downloadUrl;
-        anchor.download = outName;
-        document.body.appendChild(anchor);
-        anchor.click();
-        document.body.removeChild(anchor);
-        window.setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
-      }
+      const handle = canvasRef.current;
+      const result = await exportEditedImage(
+        (mime, qual) => handle.exportImage(mime, qual),
+        { format, quality: 0.95 },
+      );
+      showToast(result.message);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Falha ao exportar imagem.';
-      if (!/cancel|dismiss/i.test(msg)) {
-        setNotice({ type: 'error', text: msg });
-      }
+      const msg = err instanceof Error ? err.message : 'Falha ao salvar cópia.';
+      setNotice({ type: 'error', text: msg });
     } finally {
       setExporting(false);
     }
@@ -573,75 +534,102 @@ export const App: React.FC = () => {
   return (
     <div
       ref={rootRef}
-      className="flex flex-col h-dvh overflow-hidden bg-[#121214] text-zinc-100 select-none"
+      className="flex flex-col h-dvh overflow-hidden bg-[#09090b] text-zinc-100 select-none"
     >
-      <header className="pt-[env(safe-area-inset-top)] safe-top shrink-0 border-b border-zinc-800/80 bg-[#121214]">
-        <div className="flex items-center justify-between overflow-x-auto no-scrollbar whitespace-nowrap gap-1.5 px-2 h-12 shrink-0">
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => photoInputRef.current?.click()}
-              className="flex items-center gap-1 px-2.5 py-1.5 rounded text-xs font-medium bg-zinc-800/90 text-zinc-100 active:bg-zinc-700 shrink-0"
-            >
-              <ImagePlus className="w-3.5 h-3.5 shrink-0" />
-              <span>Foto</span>
-            </button>
+      <header className="pt-[env(safe-area-inset-top)] safe-top shrink-0 bg-[#09090b] border-b border-zinc-900 relative z-30">
+        <div className="h-[52px] px-3 flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => photoInputRef.current?.click()}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium bg-zinc-900 text-zinc-200 border border-zinc-800/90 active:bg-zinc-800"
+          >
+            <ImagePlus className="w-4 h-4 text-zinc-300 shrink-0" />
+            <span>Abrir Foto</span>
+          </button>
 
+          <div className="relative">
             <button
               type="button"
-              onClick={() => {
-                setShowFolderBar(false);
-                setShowSaveBar((prev) => !prev);
-              }}
-              className={`flex items-center gap-1 px-2 py-1.5 rounded text-xs font-medium border shrink-0 ${
-                showSaveBar
-                  ? 'bg-zinc-800 border-zinc-600 text-zinc-100'
-                  : 'bg-zinc-900 border-zinc-800 text-zinc-200 active:bg-zinc-800'
+              aria-label="Menu rápido"
+              onClick={() => setMenuOpen((prev) => !prev)}
+              className={`w-9 h-9 rounded-lg flex items-center justify-center border transition-colors ${
+                menuOpen
+                  ? 'bg-zinc-800 border-zinc-700 text-zinc-100'
+                  : 'bg-zinc-900 border-zinc-800/90 text-zinc-300 active:bg-zinc-800'
               }`}
             >
-              <Plus className="w-3.5 h-3.5 shrink-0" />
-              <span>Salvar</span>
+              <MoreHorizontal className="w-4 h-4" />
             </button>
 
-            <button
-              type="button"
-              onClick={() => {
-                setShowSaveBar(false);
-                setShowFolderBar((prev) => !prev);
-              }}
-              className={`flex items-center gap-1 px-2 py-1.5 rounded text-xs font-medium border shrink-0 ${
-                showFolderBar
-                  ? 'bg-zinc-800 border-zinc-600 text-zinc-100'
-                  : 'bg-zinc-900 border-zinc-800 text-zinc-200 active:bg-zinc-800'
-              }`}
-            >
-              <FolderOpen className="w-3.5 h-3.5 shrink-0" />
-              <span>Pasta</span>
-            </button>
+            {menuOpen && (
+              <>
+                <div
+                  className="fixed inset-0 z-30"
+                  onClick={() => setMenuOpen(false)}
+                />
+                <div className="absolute left-1/2 -translate-x-1/2 top-full mt-2 w-52 rounded-xl bg-zinc-900 border border-zinc-800 shadow-2xl py-1.5 z-40">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      presetInputRef.current?.click();
+                    }}
+                    className="w-full px-3.5 py-2.5 text-left text-xs text-zinc-200 flex items-center gap-2.5 active:bg-zinc-800"
+                  >
+                    <Plus className="w-4 h-4 text-zinc-400 shrink-0" />
+                    <span>Importar Presets</span>
+                  </button>
+
+                  {Capacitor.isNativePlatform() && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        requestSharedStorageAction({ type: 'import_folder' });
+                      }}
+                      className="w-full px-3.5 py-2.5 text-left text-xs text-zinc-200 flex items-center gap-2.5 active:bg-zinc-800"
+                    >
+                      <FolderInput className="w-4 h-4 text-zinc-400 shrink-0" />
+                      <span>Ler Pasta Documentos</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setSavePresetModalOpen(true);
+                    }}
+                    className="w-full px-3.5 py-2.5 text-left text-xs text-zinc-200 flex items-center gap-2.5 active:bg-zinc-800"
+                  >
+                    <BookmarkPlus className="w-4 h-4 text-zinc-400 shrink-0" />
+                    <span>Salvar Preset Atual</span>
+                  </button>
+
+                  <div className="my-1 border-t border-zinc-800/80" />
+
+                  <button
+                    type="button"
+                    onClick={() => void handleReset()}
+                    className="w-full px-3.5 py-2.5 text-left text-xs text-red-300 flex items-center gap-2.5 active:bg-zinc-800"
+                  >
+                    <RotateCcw className="w-4 h-4 text-red-400 shrink-0" />
+                    <span>Resetar Tudo</span>
+                  </button>
+                </div>
+              </>
+            )}
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => void handleReset()}
-              disabled={!image}
-              aria-label="Resetar ajustes"
-              className="flex items-center gap-1 px-2 py-1.5 rounded text-xs text-zinc-400 active:text-zinc-100 disabled:opacity-40 shrink-0"
-            >
-              <RotateCcw className="w-3.5 h-3.5 shrink-0" />
-              <span>Reset</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleExport}
-              disabled={!image || exporting}
-              className="flex items-center gap-1 px-2.5 py-1.5 rounded text-xs font-medium bg-zinc-100 text-zinc-950 active:bg-zinc-300 disabled:opacity-40 shrink-0"
-            >
-              <Download className="w-3.5 h-3.5 shrink-0" />
-              <span>{exporting ? '...' : 'Exportar'}</span>
-            </button>
-          </div>
+          <button
+            type="button"
+            disabled={!image || exporting}
+            onClick={() => setExportModalOpen(true)}
+            className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold bg-amber-500 text-zinc-950 active:bg-amber-400 disabled:opacity-40 shadow-sm"
+          >
+            <Download className="w-3.5 h-3.5 shrink-0" />
+            <span>{exporting ? 'Salvando...' : 'Salvar Cópia'}</span>
+          </button>
         </div>
 
         <input
@@ -662,220 +650,157 @@ export const App: React.FC = () => {
         />
       </header>
 
-      {pendingSharedAction && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          className="px-3 py-2.5 bg-zinc-900 border-b border-zinc-700 shrink-0 flex flex-col gap-2"
-        >
-          <p className="text-xs text-zinc-200 leading-relaxed">
-            Para ler ou exportar presets na pasta compartilhada Documentos (
-            <span className="text-zinc-100 font-medium">{folderPathInput}</span>), o app solicitará
-            permissão de armazenamento ao Android. Se preferir, você pode recusar e manter seus
-            presets apenas no armazenamento interno privado do app.
-          </p>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => void handleConsentDecision(true)}
-              className="px-2.5 py-1.5 rounded text-xs font-medium bg-zinc-100 text-zinc-950 active:bg-zinc-300"
-            >
-              Permitir pasta compartilhada
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleConsentDecision(false)}
-              className="px-2.5 py-1.5 rounded text-xs font-medium bg-zinc-800 text-zinc-200 border border-zinc-700 active:bg-zinc-700"
-            >
-              Usar apenas armazenamento privado
-            </button>
-          </div>
-        </div>
-      )}
+      <main className="relative flex-1 min-h-0 flex flex-col p-2.5 bg-[#09090b] overflow-hidden">
+        {(notice || toastMessage) && (
+          <div className="pointer-events-none absolute top-3 inset-x-3 z-20 flex flex-col items-center gap-1.5">
+            {notice && (
+              <div
+                className={`pointer-events-auto max-w-full flex items-center gap-2 pl-3 pr-2 py-1.5 rounded-full text-[11px] font-medium border shadow-lg backdrop-blur-md ${
+                  notice.type === 'error'
+                    ? 'bg-red-950/85 border-red-800/70 text-red-200'
+                    : 'bg-zinc-900/90 border-zinc-700/80 text-amber-300'
+                }`}
+              >
+                <span className="truncate">{notice.text}</span>
+                <button
+                  type="button"
+                  onClick={() => setNotice(null)}
+                  aria-label="Fechar aviso"
+                  className="p-0.5 rounded-full text-zinc-400 active:text-zinc-100 shrink-0"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
 
-      {showSaveBar && (
-        <form
-          onSubmit={handleSavePresetPrivate}
-          className="flex items-center gap-1.5 px-2.5 py-2 bg-zinc-900/95 border-b border-zinc-800 shrink-0"
-        >
-          <input
-            type="text"
-            value={newPresetName}
-            onChange={(e) => setNewPresetName(e.target.value)}
-            placeholder="Nome do preset"
-            maxLength={48}
-            autoFocus
-            className="flex-1 min-w-0 px-2.5 py-1.5 rounded bg-zinc-950 border border-zinc-800 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-zinc-500 select-text"
-          />
-          <button
-            type="submit"
-            disabled={!newPresetName.trim()}
-            className="px-2.5 py-1.5 rounded text-xs font-medium bg-zinc-100 text-zinc-950 disabled:opacity-40 shrink-0"
-          >
-            Salvar
-          </button>
-          <button
-            type="button"
-            disabled={!newPresetName.trim()}
-            onClick={handleExportPresetShared}
-            className="px-2.5 py-1.5 rounded text-xs font-medium bg-zinc-800 text-zinc-200 border border-zinc-700 active:bg-zinc-700 disabled:opacity-40 shrink-0"
-          >
-            Exportar preset
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowSaveBar(false)}
-            className="px-1.5 py-1.5 rounded text-xs text-zinc-400 active:text-zinc-200 shrink-0"
-          >
-            ×
-          </button>
-        </form>
-      )}
-
-      {showFolderBar && (
-        <div className="flex flex-col gap-2 px-2.5 py-2 bg-zinc-900/95 border-b border-zinc-800 shrink-0">
-          <div className="flex items-center gap-1.5">
-            <span className="text-[11px] text-zinc-400 shrink-0">Documents/</span>
-            <input
-              type="text"
-              value={folderPathInput}
-              onChange={(e) => setFolderPathInput(e.target.value)}
-              onBlur={() => setFolderPathInput(setSharedFolderPath(folderPathInput))}
-              placeholder="LuminaRaw/Presets"
-              className="flex-1 min-w-0 px-2.5 py-1.5 rounded bg-zinc-950 border border-zinc-800 text-xs text-zinc-100 focus:outline-none focus:border-zinc-500 select-text"
-            />
-            <button
-              type="button"
-              onClick={() => setShowFolderBar(false)}
-              className="px-2 py-1.5 rounded text-xs text-zinc-400 active:text-zinc-200 shrink-0"
-            >
-              ×
-            </button>
-          </div>
-
-          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar whitespace-nowrap">
-            <button
-              type="button"
-              onClick={() => presetInputRef.current?.click()}
-              className="px-2.5 py-1.5 rounded text-xs font-medium bg-zinc-100 text-zinc-950 active:bg-zinc-300 shrink-0"
-            >
-              Selecionar arquivos
-            </button>
-
-            <button
-              type="button"
-              onClick={() => requestSharedStorageAction({ type: 'import_folder' })}
-              className="px-2.5 py-1.5 rounded text-xs font-medium bg-zinc-800 text-zinc-200 border border-zinc-700 active:bg-zinc-700 shrink-0"
-            >
-              Importar da pasta
-            </button>
-
-            <button
-              type="button"
-              onClick={handleExportPresetShared}
-              className="px-2.5 py-1.5 rounded text-xs font-medium bg-zinc-800 text-zinc-200 border border-zinc-700 active:bg-zinc-700 shrink-0"
-            >
-              Exportar preset
-            </button>
-          </div>
-        </div>
-      )}
-
-      <EditorCanvas
-        key={canvasKey}
-        ref={canvasRef}
-        image={image}
-        editState={editState}
-        lutIntensity={lutIntensity}
-        onOpenPhoto={() => photoInputRef.current?.click()}
-        onError={handleError}
-      />
-
-      <footer className="max-h-[42dvh] shrink-0 flex flex-col border-t border-zinc-800/80 bg-[#121214] pb-[env(safe-area-inset-bottom)] safe-bottom">
-        {notice && (
-          <div
-            className={`shrink-0 flex items-center justify-between gap-2 px-3 py-1.5 text-xs border-b border-zinc-800/60 ${
-              notice.type === 'error'
-                ? 'bg-red-950/40 text-red-300'
-                : 'bg-amber-950/30 text-amber-300'
-            }`}
-          >
-            <span className="truncate">{notice.text}</span>
-            <button
-              type="button"
-              onClick={() => setNotice(null)}
-              className="shrink-0 px-1 text-zinc-400 active:text-zinc-200"
-              aria-label="Fechar aviso"
-            >
-              ×
-            </button>
+            {toastMessage && (
+              <div className="pointer-events-auto max-w-full flex items-center gap-2 pl-3 pr-2.5 py-1.5 rounded-full text-[11px] font-medium bg-zinc-900/95 border border-emerald-500/40 text-emerald-300 shadow-lg backdrop-blur-md">
+                <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                <span className="truncate">{toastMessage}</span>
+                <button
+                  type="button"
+                  onClick={() => setToastMessage(null)}
+                  aria-label="Fechar confirmação"
+                  className="p-0.5 rounded-full text-zinc-400 active:text-zinc-100 shrink-0"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            )}
           </div>
         )}
 
-        <div className="flex-1 min-h-0 overflow-y-auto">
+        <div className="relative flex-1 min-h-0 flex flex-col rounded-xl overflow-hidden">
+          <EditorCanvas
+            key={canvasKey}
+            ref={canvasRef}
+            image={image}
+            editState={editState}
+            lutIntensity={lutIntensity}
+            onOpenPhoto={() => photoInputRef.current?.click()}
+            onError={handleError}
+          />
+
+          {!image && (
+            <div className="absolute inset-0 z-10 flex items-center justify-center p-5 bg-[#09090b]">
+              <div className="w-full max-w-xs rounded-2xl border border-zinc-800/90 bg-zinc-900/60 p-6 flex flex-col items-center text-center gap-4 shadow-xl">
+                <div className="w-12 h-12 rounded-2xl bg-zinc-800/90 border border-zinc-700/60 flex items-center justify-center text-amber-400">
+                  <ImagePlus className="w-6 h-6" />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => photoInputRef.current?.click()}
+                  className="w-full py-3 px-4 rounded-xl text-xs font-semibold bg-zinc-100 text-zinc-950 active:bg-zinc-300 shadow-sm"
+                >
+                  Selecionar foto da galeria
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      </main>
+
+      <footer className="h-[38dvh] shrink-0 flex flex-col bg-[#09090b] border-t border-zinc-900 pb-[env(safe-area-inset-bottom)] safe-bottom">
+        <div className="shrink-0 px-3.5 pt-2 pb-1.5">
+          <div className="grid grid-cols-2 p-0.5 rounded-lg bg-zinc-900 border border-zinc-800/80">
+            <button
+              type="button"
+              onClick={() => setActiveTab('presets')}
+              className={`py-1.5 rounded-md text-xs font-medium transition-colors ${
+                activeTab === 'presets'
+                  ? 'bg-zinc-800 text-zinc-100 shadow-sm'
+                  : 'text-zinc-400 active:text-zinc-200'
+              }`}
+            >
+              Presets{presets.length > 0 ? ` (${presets.length})` : ''}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('ajustes')}
+              className={`py-1.5 rounded-md text-xs font-medium transition-colors ${
+                activeTab === 'ajustes'
+                  ? 'bg-zinc-800 text-zinc-100 shadow-sm'
+                  : 'text-zinc-400 active:text-zinc-200'
+              }`}
+            >
+              Ajustes
+            </button>
+          </div>
+        </div>
+
+        <div className="flex-1 min-h-0 overflow-hidden">
           {activeTab === 'presets' ? (
-            <div className="flex items-center gap-2 overflow-x-auto no-scrollbar px-3 py-3">
+            <div className="h-full flex items-center gap-2.5 overflow-x-auto no-scrollbar px-3.5">
               <button
                 type="button"
                 onClick={() => presetInputRef.current?.click()}
-                className="shrink-0 px-3 py-2 rounded border border-dashed border-zinc-700 bg-zinc-900/40 text-xs text-zinc-300 active:bg-zinc-800"
+                className="w-[84px] h-[96px] shrink-0 rounded-xl border border-dashed border-zinc-800 bg-zinc-900/40 flex flex-col items-center justify-center gap-1.5 text-zinc-400 active:bg-zinc-900"
               >
-                + Importar
+                <Plus className="w-5 h-5 text-zinc-400" />
+                <span className="text-[11px] font-medium">Importar</span>
               </button>
 
               {presets.map((preset) => {
                 const isActive = preset.id === activePresetId;
-                const isArmed = preset.id === armedDeleteId;
 
                 return (
                   <div
                     key={preset.id}
-                    onContextMenu={(e) => e.preventDefault()}
-                    onTouchStart={() => {
-                      clearHoldDeleteTimer();
-                      holdDeleteTimerRef.current = window.setTimeout(() => {
-                        setArmedDeleteId(preset.id);
-                      }, 450);
-                    }}
-                    onTouchEnd={clearHoldDeleteTimer}
-                    onTouchMove={clearHoldDeleteTimer}
-                    onTouchCancel={clearHoldDeleteTimer}
-                    className={`shrink-0 flex items-center gap-2 pl-3 pr-2 py-2 rounded border transition-colors ${
-                      isArmed
-                        ? 'border-red-500/70 bg-red-950/30 text-zinc-100'
-                        : isActive
-                          ? 'border-zinc-300 bg-zinc-800 text-zinc-100'
-                          : 'border-zinc-800 bg-zinc-900/70 text-zinc-300 active:bg-zinc-800'
+                    onClick={() => applyPreset(preset)}
+                    className={`w-[84px] h-[96px] shrink-0 relative rounded-xl p-2 flex flex-col justify-between cursor-pointer transition-all ${
+                      isActive
+                        ? 'border-2 border-amber-400 bg-zinc-900 shadow-[0_0_14px_rgba(251,191,36,0.16)]'
+                        : 'border border-zinc-800/90 bg-zinc-900/60 active:bg-zinc-800/80'
                     }`}
                   >
-                    <button
-                      type="button"
-                      onClick={() => applyPreset(preset)}
-                      className="text-left min-w-0"
-                    >
-                      <div className="text-xs font-medium max-w-[8.5rem] truncate">
-                        {preset.name}
-                      </div>
-                      <div className="text-[10px] uppercase tracking-wider text-zinc-500">
-                        {preset.extension.slice(1)}
-                      </div>
-                    </button>
+                    <div className="flex items-center justify-between gap-1">
+                      <span
+                        className={`px-1.5 py-0.5 rounded text-[9px] font-semibold tracking-wider uppercase ${
+                          isActive
+                            ? 'bg-amber-500/20 text-amber-300'
+                            : 'bg-zinc-800 text-zinc-400'
+                        }`}
+                      >
+                        {formatBadgeLabel(preset.extension)}
+                      </span>
 
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void handleDeletePreset(preset);
-                      }}
-                      aria-label={`Excluir ${preset.name}`}
-                      className={`p-1 rounded transition-colors ${
-                        isArmed
-                          ? 'text-red-300 bg-red-950/60'
-                          : 'text-zinc-500 hover:text-red-400 active:text-red-400'
-                      }`}
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                      <button
+                        type="button"
+                        aria-label={`Excluir ${preset.name}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleDeletePreset(preset);
+                        }}
+                        className="p-1 -mr-1 -mt-1 rounded-md text-zinc-500 hover:text-red-400 active:text-red-400"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </div>
+
+                    <div className="text-[11px] font-medium leading-tight text-zinc-200 line-clamp-2 break-words">
+                      {preset.name}
+                    </div>
                   </div>
                 );
               })}
@@ -890,33 +815,144 @@ export const App: React.FC = () => {
             />
           )}
         </div>
-
-        <nav className="shrink-0 grid grid-cols-2 border-t border-zinc-800/80">
-          <button
-            type="button"
-            onClick={() => setActiveTab('presets')}
-            className={`py-2.5 text-xs font-medium ${
-              activeTab === 'presets'
-                ? 'text-zinc-100 border-t-2 border-zinc-200'
-                : 'text-zinc-500'
-            }`}
-          >
-            Presets{presets.length > 0 ? ` (${presets.length})` : ''}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('ajustes')}
-            className={`py-2.5 text-xs font-medium ${
-              activeTab === 'ajustes'
-                ? 'text-zinc-100 border-t-2 border-zinc-200'
-                : 'text-zinc-500'
-            }`}
-          >
-            Ajustes
-          </button>
-        </nav>
       </footer>
+
+      {exportModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setExportModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-xs rounded-2xl bg-zinc-900 border border-zinc-800 p-4 flex flex-col gap-3 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-sm font-semibold text-zinc-100">Salvar Cópia</span>
+              <button
+                type="button"
+                onClick={() => setExportModalOpen(false)}
+                className="p-1 rounded-lg text-zinc-400 active:text-zinc-100"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => void handleExportConfirm('jpeg')}
+                className="py-3 px-3 rounded-xl bg-amber-500 text-zinc-950 font-semibold text-xs flex flex-col items-center gap-0.5 active:bg-amber-400"
+              >
+                <span>JPEG</span>
+                <span className="text-[10px] font-normal opacity-80">Qualidade 95%</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handleExportConfirm('png')}
+                className="py-3 px-3 rounded-xl bg-zinc-800 text-zinc-100 border border-zinc-700 font-semibold text-xs flex flex-col items-center gap-0.5 active:bg-zinc-700"
+              >
+                <span>PNG</span>
+                <span className="text-[10px] font-normal text-zinc-400">Sem perda</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {savePresetModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setSavePresetModalOpen(false)}
+        >
+          <form
+            onSubmit={handleSavePresetPrivate}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-xs rounded-2xl bg-zinc-900 border border-zinc-800 p-4 flex flex-col gap-3 shadow-2xl"
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-sm font-semibold text-zinc-100">Salvar Preset (.xmp)</span>
+              <button
+                type="button"
+                onClick={() => setSavePresetModalOpen(false)}
+                className="p-1 rounded-lg text-zinc-400 active:text-zinc-100"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <input
+              type="text"
+              value={newPresetName}
+              onChange={(e) => setNewPresetName(e.target.value)}
+              placeholder="Nome do preset"
+              maxLength={48}
+              autoFocus
+              className="w-full px-3 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-amber-500 select-text"
+            />
+
+            <div className="flex items-center gap-2">
+              <button
+                type="submit"
+                disabled={!newPresetName.trim()}
+                className="flex-1 py-2.5 px-3 rounded-xl text-xs font-semibold bg-amber-500 text-zinc-950 active:bg-amber-400 disabled:opacity-40"
+              >
+                Salvar no App
+              </button>
+
+              <button
+                type="button"
+                disabled={!newPresetName.trim()}
+                onClick={() =>
+                  requestSharedStorageAction({
+                    type: 'export_preset',
+                    presetName: newPresetName.trim(),
+                  })
+                }
+                className="py-2.5 px-3 rounded-xl text-xs font-medium bg-zinc-800 text-zinc-200 border border-zinc-700 active:bg-zinc-700 disabled:opacity-40"
+              >
+                Exportar .XMP
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {pendingSharedAction && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-xs rounded-2xl bg-zinc-900 border border-zinc-800 p-4 flex flex-col gap-3 shadow-2xl">
+            <span className="text-sm font-semibold text-zinc-100">
+              Acesso à pasta Documentos
+            </span>
+            <p className="text-xs text-zinc-300 leading-relaxed">
+              Para ler ou exportar arquivos na pasta pública{' '}
+              <span className="text-zinc-100 font-medium">Documents/{getSharedFolderPath()}</span>,
+              o Android solicitará permissão de armazenamento. Você também pode manter seus presets
+              apenas no armazenamento privado do app.
+            </p>
+            <div className="flex flex-col gap-2">
+              <button
+                type="button"
+                onClick={() => void handleConsentDecision(true)}
+                className="w-full py-2.5 px-3 rounded-xl text-xs font-semibold bg-amber-500 text-zinc-950 active:bg-amber-400"
+              >
+                Permitir pasta compartilhada
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleConsentDecision(false)}
+                className="w-full py-2.5 px-3 rounded-xl text-xs font-medium bg-zinc-800 text-zinc-200 border border-zinc-700 active:bg-zinc-700"
+              >
+                Usar apenas armazenamento privado
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
