@@ -37,6 +37,10 @@ export interface EditState {
   noiseReduction: number;
   vignette: number;
   grain: number;
+  blur: number;
+  radialBlur: number;
+  chromaticAberration: number;
+  bloom: number;
   hslHue: number[];
   hslSaturation: number[];
   hslLuminance: number[];
@@ -75,7 +79,11 @@ export type NumericEditKey =
   | 'sharpening'
   | 'noiseReduction'
   | 'vignette'
-  | 'grain';
+  | 'grain'
+  | 'blur'
+  | 'radialBlur'
+  | 'chromaticAberration'
+  | 'bloom';
 
 export interface PresetParseResult {
   changes: Partial<EditState>;
@@ -124,6 +132,10 @@ export function createDefaultEditState(): EditState {
     noiseReduction: 0,
     vignette: 0,
     grain: 0,
+    blur: 0,
+    radialBlur: 0,
+    chromaticAberration: 0,
+    bloom: 0,
     hslHue: [0, 0, 0, 0, 0, 0, 0, 0],
     hslSaturation: [0, 0, 0, 0, 0, 0, 0, 0],
     hslLuminance: [0, 0, 0, 0, 0, 0, 0, 0],

@@ -214,6 +214,10 @@ export function serializeToXmp(presetName: string, state: EditState): string {
     ['crs:GrainAmount', formatUnsignedInt(state.grain, 0, 100)],
     ['crs:GrainSize', '25'],
     ['crs:GrainFrequency', '50'],
+    ['crs:LuminaBlur', formatUnsignedInt(state.blur, 0, 100)],
+    ['crs:LuminaRadialBlur', formatUnsignedInt(state.radialBlur, 0, 100)],
+    ['crs:LuminaChromaticAberration', formatUnsignedInt(state.chromaticAberration, 0, 100)],
+    ['crs:LuminaBloom', formatUnsignedInt(state.bloom, 0, 100)],
     ['crs:ToneCurveName2012', 'Custom'],
     ['crs:HasSettings', 'True'],
   );

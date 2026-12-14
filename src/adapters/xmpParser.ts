@@ -339,6 +339,20 @@ export function parseXmp(xmlContent: string): PresetParseResult {
   const grain = readNumber('GrainAmount');
   if (grain !== undefined) changes.grain = clamp(grain, 0, 100);
 
+  const blur = readNumber('LuminaBlur');
+  if (blur !== undefined) changes.blur = clamp(blur, 0, 100);
+
+  const radialBlur = readNumber('LuminaRadialBlur');
+  if (radialBlur !== undefined) changes.radialBlur = clamp(radialBlur, 0, 100);
+
+  const chromaticAberration = readNumber('LuminaChromaticAberration');
+  if (chromaticAberration !== undefined) {
+    changes.chromaticAberration = clamp(chromaticAberration, 0, 100);
+  }
+
+  const bloom = readNumber('LuminaBloom');
+  if (bloom !== undefined) changes.bloom = clamp(bloom, 0, 100);
+
   const hslHue = [0, 0, 0, 0, 0, 0, 0, 0];
   const hslSaturation = [0, 0, 0, 0, 0, 0, 0, 0];
   const hslLuminance = [0, 0, 0, 0, 0, 0, 0, 0];

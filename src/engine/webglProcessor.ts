@@ -73,6 +73,10 @@ uniform float u_sharpening;
 uniform float u_noiseReduction;
 uniform float u_vignette;
 uniform float u_grain;
+uniform float u_blur;
+uniform float u_radialBlur;
+uniform float u_chromaticAberration;
+uniform float u_bloom;
 
 uniform bool u_hasCurves;
 uniform bool u_hasLut;
@@ -83,6 +87,7 @@ uniform vec3 u_lutDomainMax;
 
 const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
 const float PI = 3.14159265359;
+const float GOLDEN_ANGLE = 2.39996323;
 const float HSL_CENTERS[9] = float[9](0.0, 30.0, 60.0, 120.0, 180.0, 240.0, 275.0, 315.0, 360.0);
 
 vec3 srgbToLinear(vec3 c) {
@@ -207,6 +212,37 @@ void main() {
 
   vec3 baseRgb = src.rgb;
   float resScale = max(max(u_resolution.x, u_resolution.y) / 1600.0, 1.0);
+
+  vec2 centerOffset = v_uv - vec2(0.5);
+  float centerDist = length(centerOffset);
+
+  if (u_chromaticAberration > 1e-4 && centerDist > 1e-5) {
+    vec2 caShift = (centerOffset / centerDist) * (u_chromaticAberration * centerDist * 0.022);
+    baseRgb.r = texture(u_imageTex, clamp(v_uv + caShift, 0.0, 1.0)).r;
+    baseRgb.b = texture(u_imageTex, clamp(v_uv - caShift, 0.0, 1.0)).b;
+  }
+
+  float radialMask = smoothstep(0.25, 0.85, centerDist);
+  float blurStrength = max(u_blur, 0.0) + max(u_radialBlur, 0.0) * radialMask;
+  if (blurStrength > 1e-4) {
+    vec2 blurRadius = u_texelSize * (blurStrength * 22.0 * resScale);
+    vec3 blurSum = baseRgb;
+    float weightSum = 1.0;
+
+    for (int i = 0; i < 12; i++) {
+      float fi = float(i);
+      float r = sqrt((fi + 0.5) / 12.0);
+      float theta = fi * GOLDEN_ANGLE;
+      vec2 offset = vec2(cos(theta), sin(theta)) * r * blurRadius;
+      vec3 tap = texture(u_imageTex, clamp(v_uv + offset, 0.0, 1.0)).rgb;
+      float w = exp(-2.0 * r * r);
+      blurSum += tap * w;
+      weightSum += w;
+    }
+
+    vec3 blurred = blurSum / weightSum;
+    baseRgb = mix(baseRgb, blurred, clamp(blurStrength * 2.5, 0.0, 1.0));
+  }
 
   if (u_noiseReduction > 1e-4 || u_sharpening > 1e-4 || abs(u_texture) > 1e-4) {
     vec2 fineStep = u_texelSize * (1.2 * resScale);
@@ -447,6 +483,25 @@ void main() {
     color = clamp(mix(vec3(luma), color, 1.0 + u_saturation), 0.0, 1.0);
   }
 
+  if (u_bloom > 1e-4) {
+    vec2 bloomRadius = u_texelSize * (14.0 * resScale);
+    vec3 bloomAccum = vec3(0.0);
+    float bloomWeight = 0.0;
+
+    for (int i = 0; i < 8; i++) {
+      float theta = float(i) * (PI * 0.25);
+      vec2 offset = vec2(cos(theta), sin(theta)) * bloomRadius;
+      vec3 tap = texture(u_imageTex, clamp(v_uv + offset, 0.0, 1.0)).rgb;
+      float tapLuma = dot(tap, LUMA);
+      float excess = max(tapLuma - 0.75, 0.0) / 0.25;
+      bloomAccum += tap * excess;
+      bloomWeight += 1.0;
+    }
+
+    vec3 glow = (bloomAccum / max(bloomWeight, 1.0)) * (u_bloom * 1.15);
+    color = clamp(color + glow, 0.0, 1.0);
+  }
+
   if (abs(u_vignette) > 1e-4) {
     vec2 centered = (v_uv - 0.5) * 2.0;
     float radius = length(centered) / 1.41421356;
@@ -511,6 +566,10 @@ interface UniformLocations {
   u_noiseReduction: WebGLUniformLocation | null;
   u_vignette: WebGLUniformLocation | null;
   u_grain: WebGLUniformLocation | null;
+  u_blur: WebGLUniformLocation | null;
+  u_radialBlur: WebGLUniformLocation | null;
+  u_chromaticAberration: WebGLUniformLocation | null;
+  u_bloom: WebGLUniformLocation | null;
   u_hasCurves: WebGLUniformLocation | null;
   u_hasLut: WebGLUniformLocation | null;
   u_lutSize: WebGLUniformLocation | null;
@@ -704,6 +763,10 @@ export class WebGLProcessor {
       u_noiseReduction: gl.getUniformLocation(program, 'u_noiseReduction'),
       u_vignette: gl.getUniformLocation(program, 'u_vignette'),
       u_grain: gl.getUniformLocation(program, 'u_grain'),
+      u_blur: gl.getUniformLocation(program, 'u_blur'),
+      u_radialBlur: gl.getUniformLocation(program, 'u_radialBlur'),
+      u_chromaticAberration: gl.getUniformLocation(program, 'u_chromaticAberration'),
+      u_bloom: gl.getUniformLocation(program, 'u_bloom'),
       u_hasCurves: gl.getUniformLocation(program, 'u_hasCurves'),
       u_hasLut: gl.getUniformLocation(program, 'u_hasLut'),
       u_lutSize: gl.getUniformLocation(program, 'u_lutSize'),
@@ -1170,6 +1233,10 @@ export class WebGLProcessor {
     gl.uniform1f(u.u_noiseReduction, s.noiseReduction / 100);
     gl.uniform1f(u.u_vignette, s.vignette / 100);
     gl.uniform1f(u.u_grain, s.grain / 100);
+    gl.uniform1f(u.u_blur, s.blur / 100);
+    gl.uniform1f(u.u_radialBlur, s.radialBlur / 100);
+    gl.uniform1f(u.u_chromaticAberration, s.chromaticAberration / 100);
+    gl.uniform1f(u.u_bloom, s.bloom / 100);
 
     gl.uniform1i(u.u_hasCurves, this.cachedHasActiveCurves ? 1 : 0);
     gl.uniform1i(u.u_hasLut, hasLut ? 1 : 0);
