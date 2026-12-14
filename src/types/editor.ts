@@ -41,6 +41,18 @@ export interface EditState {
   radialBlur: number;
   chromaticAberration: number;
   bloom: number;
+  portraitBlur: number;
+  focusX: number;
+  focusY: number;
+  focusRadius: number;
+  tiltShiftLinear: number;
+  cameraBlur: number;
+  zoomBlur: number;
+  cameraShake: number;
+  spinBlur: number;
+  motionBlur: number;
+  motionAngle: number;
+  prismGlow: number;
   hslHue: number[];
   hslSaturation: number[];
   hslLuminance: number[];
@@ -83,7 +95,19 @@ export type NumericEditKey =
   | 'blur'
   | 'radialBlur'
   | 'chromaticAberration'
-  | 'bloom';
+  | 'bloom'
+  | 'portraitBlur'
+  | 'focusX'
+  | 'focusY'
+  | 'focusRadius'
+  | 'tiltShiftLinear'
+  | 'cameraBlur'
+  | 'zoomBlur'
+  | 'cameraShake'
+  | 'spinBlur'
+  | 'motionBlur'
+  | 'motionAngle'
+  | 'prismGlow';
 
 export interface PresetParseResult {
   changes: Partial<EditState>;
@@ -136,6 +160,18 @@ export function createDefaultEditState(): EditState {
     radialBlur: 0,
     chromaticAberration: 0,
     bloom: 0,
+    portraitBlur: 0,
+    focusX: 0.5,
+    focusY: 0.5,
+    focusRadius: 0.3,
+    tiltShiftLinear: 0,
+    cameraBlur: 0,
+    zoomBlur: 0,
+    cameraShake: 0,
+    spinBlur: 0,
+    motionBlur: 0,
+    motionAngle: 0,
+    prismGlow: 0,
     hslHue: [0, 0, 0, 0, 0, 0, 0, 0],
     hslSaturation: [0, 0, 0, 0, 0, 0, 0, 0],
     hslLuminance: [0, 0, 0, 0, 0, 0, 0, 0],

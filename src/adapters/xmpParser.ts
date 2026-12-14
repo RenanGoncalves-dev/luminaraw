@@ -353,6 +353,42 @@ export function parseXmp(xmlContent: string): PresetParseResult {
   const bloom = readNumber('LuminaBloom');
   if (bloom !== undefined) changes.bloom = clamp(bloom, 0, 100);
 
+  const portraitBlur = readNumber('LuminaPortraitBlur');
+  if (portraitBlur !== undefined) changes.portraitBlur = clamp(portraitBlur, 0, 100);
+
+  const focusX = readNumber('LuminaFocusX');
+  if (focusX !== undefined) changes.focusX = clamp(focusX, 0, 1);
+
+  const focusY = readNumber('LuminaFocusY');
+  if (focusY !== undefined) changes.focusY = clamp(focusY, 0, 1);
+
+  const focusRadius = readNumber('LuminaFocusRadius');
+  if (focusRadius !== undefined) changes.focusRadius = clamp(focusRadius, 0.1, 0.8);
+
+  const tiltShiftLinear = readNumber('LuminaTiltShiftLinear');
+  if (tiltShiftLinear !== undefined) changes.tiltShiftLinear = clamp(tiltShiftLinear, 0, 100);
+
+  const cameraBlur = readNumber('LuminaCameraBlur');
+  if (cameraBlur !== undefined) changes.cameraBlur = clamp(cameraBlur, 0, 100);
+
+  const zoomBlur = readNumber('LuminaZoomBlur');
+  if (zoomBlur !== undefined) changes.zoomBlur = clamp(zoomBlur, 0, 100);
+
+  const cameraShake = readNumber('LuminaCameraShake');
+  if (cameraShake !== undefined) changes.cameraShake = clamp(cameraShake, 0, 100);
+
+  const spinBlur = readNumber('LuminaSpinBlur');
+  if (spinBlur !== undefined) changes.spinBlur = clamp(spinBlur, 0, 100);
+
+  const motionBlur = readNumber('LuminaMotionBlur');
+  if (motionBlur !== undefined) changes.motionBlur = clamp(motionBlur, 0, 100);
+
+  const motionAngle = readNumber('LuminaMotionAngle');
+  if (motionAngle !== undefined) changes.motionAngle = clamp(motionAngle, 0, 360);
+
+  const prismGlow = readNumber('LuminaPrismGlow');
+  if (prismGlow !== undefined) changes.prismGlow = clamp(prismGlow, 0, 100);
+
   const hslHue = [0, 0, 0, 0, 0, 0, 0, 0];
   const hslSaturation = [0, 0, 0, 0, 0, 0, 0, 0];
   const hslLuminance = [0, 0, 0, 0, 0, 0, 0, 0];

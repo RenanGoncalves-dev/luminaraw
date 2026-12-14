@@ -2,6 +2,7 @@ import { Capacitor } from '@capacitor/core';
 import {
   BookmarkPlus,
   Check,
+  Columns2,
   Download,
   FolderInput,
   ImagePlus,
@@ -14,6 +15,7 @@ import {
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AdjustmentSliders, HslChannelKey } from './components/AdjustmentSliders';
 import { EditorCanvas, EditorCanvasHandle } from './components/EditorCanvas';
+import { BUILT_IN_PRESETS, BuiltInPreset } from './data/builtInPresets';
 import { ExportImageFormat, exportEditedImage } from './services/imageExportService';
 import {
   StoredPreset,
@@ -91,6 +93,10 @@ export const App: React.FC = () => {
   const [presets, setPresets] = useState<StoredPreset[]>([]);
   const [activePresetId, setActivePresetId] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'presets' | 'ajustes'>('ajustes');
+
+  const [splitEnabled, setSplitEnabled] = useState(false);
+  const [splitX, setSplitX] = useState(0.5);
+  const [exportComparison, setExportComparison] = useState(false);
 
   const [notice, setNotice] = useState<PillNotice | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -253,6 +259,19 @@ export const App: React.FC = () => {
 
   const handleError = useCallback((message: string) => {
     setNotice({ type: 'error', text: message });
+  }, []);
+
+  const applyBuiltInPreset = useCallback((preset: BuiltInPreset) => {
+    setActivePresetId(preset.id);
+    setEditState((prev) => ({
+      ...createDefaultEditState(),
+      lut3d: prev.lut3d,
+      focusX: prev.focusX,
+      focusY: prev.focusY,
+      focusRadius: prev.focusRadius,
+      ...preset.changes,
+    }));
+    setNotice(null);
   }, []);
 
   const applyPreset = useCallback((preset: StoredPreset) => {
@@ -490,12 +509,18 @@ export const App: React.FC = () => {
     [],
   );
 
+  const handleFocusChange = useCallback((focusX: number, focusY: number) => {
+    setEditState((prev) => ({ ...prev, focusX, focusY }));
+  }, []);
+
   const handleReset = async () => {
     setMenuOpen(false);
     const defaults = createDefaultEditState();
     setEditState(defaults);
     setLutIntensity(1);
     setActivePresetId(null);
+    setSplitEnabled(false);
+    setSplitX(0.5);
     setNotice(null);
     canvasRef.current?.resetViewport();
 
@@ -519,8 +544,15 @@ export const App: React.FC = () => {
     try {
       const handle = canvasRef.current;
       const result = await exportEditedImage(
-        (mime, qual) => handle.exportImage(mime, qual),
-        { format, quality: 0.95 },
+        (mime, qual) =>
+          handle.exportImage(
+            mime,
+            qual,
+            exportComparison
+              ? { splitEnabled: true, splitX, drawSplitLabels: true }
+              : undefined,
+          ),
+        { format, quality: 0.95, comparison: exportComparison },
       );
       showToast(result.message);
     } catch (err) {
@@ -530,6 +562,8 @@ export const App: React.FC = () => {
       setExporting(false);
     }
   };
+
+  const totalPresetsCount = BUILT_IN_PRESETS.length + presets.length;
 
   return (
     <div
@@ -563,10 +597,7 @@ export const App: React.FC = () => {
 
             {menuOpen && (
               <>
-                <div
-                  className="fixed inset-0 z-30"
-                  onClick={() => setMenuOpen(false)}
-                />
+                <div className="fixed inset-0 z-30" onClick={() => setMenuOpen(false)} />
                 <div className="absolute left-1/2 -translate-x-1/2 top-full mt-2 w-52 rounded-xl bg-zinc-900 border border-zinc-800 shadow-2xl py-1.5 z-40">
                   <button
                     type="button"
@@ -624,7 +655,10 @@ export const App: React.FC = () => {
           <button
             type="button"
             disabled={!image || exporting}
-            onClick={() => setExportModalOpen(true)}
+            onClick={() => {
+              setExportComparison(splitEnabled);
+              setExportModalOpen(true);
+            }}
             className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold bg-amber-500 text-zinc-950 active:bg-amber-400 disabled:opacity-40 shadow-sm"
           >
             <Download className="w-3.5 h-3.5 shrink-0" />
@@ -651,8 +685,25 @@ export const App: React.FC = () => {
       </header>
 
       <main className="relative flex-1 min-h-0 flex flex-col p-2.5 bg-[#09090b] overflow-hidden">
+        {image && (
+          <div className="pointer-events-none absolute top-3 right-3 z-20 flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setSplitEnabled((prev) => !prev)}
+              className={`pointer-events-auto flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border shadow-md backdrop-blur-md transition-colors ${
+                splitEnabled
+                  ? 'bg-amber-500 text-zinc-950 border-amber-400'
+                  : 'bg-zinc-900/85 text-zinc-200 border-zinc-700/80 active:bg-zinc-800'
+              }`}
+            >
+              <Columns2 className="w-3.5 h-3.5 shrink-0" />
+              <span>Antes | Depois</span>
+            </button>
+          </div>
+        )}
+
         {(notice || toastMessage) && (
-          <div className="pointer-events-none absolute top-3 inset-x-3 z-20 flex flex-col items-center gap-1.5">
+          <div className="pointer-events-none absolute top-3 inset-x-3 z-20 flex flex-col items-center gap-1.5 pr-28">
             {notice && (
               <div
                 className={`pointer-events-auto max-w-full flex items-center gap-2 pl-3 pr-2 py-1.5 rounded-full text-[11px] font-medium border shadow-lg backdrop-blur-md ${
@@ -697,6 +748,10 @@ export const App: React.FC = () => {
             image={image}
             editState={editState}
             lutIntensity={lutIntensity}
+            splitEnabled={splitEnabled}
+            splitX={splitX}
+            onSplitXChange={setSplitX}
+            onFocusChange={handleFocusChange}
             onOpenPhoto={() => photoInputRef.current?.click()}
             onError={handleError}
           />
@@ -732,7 +787,7 @@ export const App: React.FC = () => {
                   : 'text-zinc-400 active:text-zinc-200'
               }`}
             >
-              Presets{presets.length > 0 ? ` (${presets.length})` : ''}
+              Presets ({totalPresetsCount})
             </button>
 
             <button
@@ -760,6 +815,38 @@ export const App: React.FC = () => {
                 <Plus className="w-5 h-5 text-zinc-400" />
                 <span className="text-[11px] font-medium">Importar</span>
               </button>
+
+              {BUILT_IN_PRESETS.map((preset) => {
+                const isActive = preset.id === activePresetId;
+
+                return (
+                  <div
+                    key={preset.id}
+                    onClick={() => applyBuiltInPreset(preset)}
+                    className={`w-[84px] h-[96px] shrink-0 relative rounded-xl p-2 flex flex-col justify-between cursor-pointer transition-all ${
+                      isActive
+                        ? 'border-2 border-amber-400 bg-zinc-900 shadow-[0_0_14px_rgba(251,191,36,0.16)]'
+                        : 'border border-zinc-800/90 bg-zinc-900/60 active:bg-zinc-800/80'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span
+                        className={`px-1.5 py-0.5 rounded text-[9px] font-semibold tracking-wider uppercase ${
+                          isActive
+                            ? 'bg-amber-500/20 text-amber-300'
+                            : 'bg-zinc-800 text-zinc-400'
+                        }`}
+                      >
+                        NATIVO
+                      </span>
+                    </div>
+
+                    <div className="text-[11px] font-medium leading-tight text-zinc-200 line-clamp-2 break-words">
+                      {preset.name}
+                    </div>
+                  </div>
+                );
+              })}
 
               {presets.map((preset) => {
                 const isActive = preset.id === activePresetId;
@@ -836,6 +923,18 @@ export const App: React.FC = () => {
                 <X className="w-4 h-4" />
               </button>
             </div>
+
+            <label className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl bg-zinc-950/80 border border-zinc-800 cursor-pointer">
+              <span className="text-xs text-zinc-200 font-medium">
+                Salvar comparação Antes | Depois
+              </span>
+              <input
+                type="checkbox"
+                checked={exportComparison}
+                onChange={(e) => setExportComparison(e.target.checked)}
+                className="w-4 h-4 accent-amber-500 rounded cursor-pointer"
+              />
+            </label>
 
             <div className="grid grid-cols-2 gap-2">
               <button

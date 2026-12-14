@@ -6,11 +6,15 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { WebGLProcessor } from '../engine/webglProcessor';
+import { ExportImageOptions, WebGLProcessor } from '../engine/webglProcessor';
 import { EditState } from '../types/editor';
 
 export interface EditorCanvasHandle {
-  exportImage: (mimeType?: 'image/jpeg' | 'image/png', quality?: number) => Promise<Blob>;
+  exportImage: (
+    mimeType?: 'image/jpeg' | 'image/png',
+    quality?: number,
+    options?: ExportImageOptions,
+  ) => Promise<Blob>;
   resetViewport: () => void;
 }
 
@@ -18,12 +22,16 @@ export interface EditorCanvasProps {
   image: HTMLImageElement | ImageBitmap | null;
   editState: EditState;
   lutIntensity: number;
+  splitEnabled?: boolean;
+  splitX?: number;
+  onSplitXChange?: (nextX: number) => void;
+  onFocusChange?: (focusX: number, focusY: number) => void;
   onOpenPhoto?: () => void;
   onError?: (message: string) => void;
 }
 
 interface GestureState {
-  mode: 'none' | 'single' | 'pinch';
+  mode: 'none' | 'single' | 'pinch' | 'split';
   startX: number;
   startY: number;
   originPanX: number;
@@ -33,12 +41,14 @@ interface GestureState {
   midX: number;
   midY: number;
   moved: boolean;
+  heldOriginal: boolean;
 }
 
 const MIN_SCALE = 1;
 const MAX_SCALE = 8;
-const HOLD_DELAY_MS = 200;
+const HOLD_DELAY_MS = 220;
 const MOVE_THRESHOLD_PX = 8;
+const FOCUS_RING_HIDE_MS = 1000;
 
 function clamp(val: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, val));
@@ -49,17 +59,32 @@ function getTouchDistance(t1: React.Touch, t2: React.Touch): number {
 }
 
 export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
-  function EditorCanvas({ image, editState, lutIntensity, onOpenPhoto, onError }, ref) {
+  function EditorCanvas(
+    {
+      image,
+      editState,
+      lutIntensity,
+      splitEnabled = false,
+      splitX = 0.5,
+      onSplitXChange,
+      onFocusChange,
+      onOpenPhoto,
+      onError,
+    },
+    ref,
+  ) {
     const containerRef = useRef<HTMLDivElement | null>(null);
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
     const processorRef = useRef<WebGLProcessor | null>(null);
     const holdTimerRef = useRef<number | null>(null);
+    const focusTimerRef = useRef<number | null>(null);
     const onErrorRef = useRef(onError);
     onErrorRef.current = onError;
 
     const [scale, setScale] = useState(1);
     const [pan, setPan] = useState({ x: 0, y: 0 });
     const [showOriginal, setShowOriginal] = useState(false);
+    const [focusVisible, setFocusVisible] = useState(false);
 
     const viewRef = useRef({ scale: 1, x: 0, y: 0 });
     viewRef.current = { scale, x: pan.x, y: pan.y };
@@ -75,6 +100,7 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
       midX: 0,
       midY: 0,
       moved: false,
+      heldOriginal: false,
     });
 
     const clearHoldTimer = useCallback(() => {
@@ -83,6 +109,22 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
         holdTimerRef.current = null;
       }
     }, []);
+
+    const clearFocusTimer = useCallback(() => {
+      if (focusTimerRef.current !== null) {
+        window.clearTimeout(focusTimerRef.current);
+        focusTimerRef.current = null;
+      }
+    }, []);
+
+    const revealFocusRing = useCallback(() => {
+      setFocusVisible(true);
+      clearFocusTimer();
+      focusTimerRef.current = window.setTimeout(() => {
+        setFocusVisible(false);
+        focusTimerRef.current = null;
+      }, FOCUS_RING_HIDE_MS);
+    }, [clearFocusTimer]);
 
     const toggleOriginal = useCallback((visible: boolean) => {
       processorRef.current?.setShowOriginal(visible);
@@ -110,11 +152,11 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
     useImperativeHandle(
       ref,
       () => ({
-        exportImage: async (mimeType = 'image/jpeg', quality = 0.95) => {
+        exportImage: async (mimeType = 'image/jpeg', quality = 0.95, exportOptions) => {
           if (!processorRef.current || !processorRef.current.hasImage()) {
             throw new Error('Abra uma foto antes de exportar.');
           }
-          return processorRef.current.exportImage(mimeType, quality);
+          return processorRef.current.exportImage(mimeType, quality, exportOptions);
         },
         resetViewport,
       }),
@@ -134,10 +176,11 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
 
       return () => {
         clearHoldTimer();
+        clearFocusTimer();
         processorRef.current?.dispose();
         processorRef.current = null;
       };
-    }, [clearHoldTimer]);
+    }, [clearFocusTimer, clearHoldTimer]);
 
     useEffect(() => {
       const container = containerRef.current;
@@ -178,17 +221,63 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
       const processor = processorRef.current;
       if (!processor || !image) return;
       try {
-        processor.render(editState, { showOriginal, lutIntensity });
+        processor.render(editState, {
+          showOriginal,
+          lutIntensity,
+          splitEnabled,
+          splitX,
+          showSplitLine: splitEnabled,
+        });
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Falha ao renderizar ajustes.';
         onErrorRef.current?.(msg);
       }
-    }, [editState, image, lutIntensity, showOriginal]);
+    }, [editState, image, lutIntensity, showOriginal, splitEnabled, splitX]);
+
+    const isSelectiveFocusActive =
+      editState.portraitBlur > 0.5 || editState.tiltShiftLinear > 0.5;
+
+    const getCanvasNormalizedCoords = (clientX: number, clientY: number) => {
+      const canvas = canvasRef.current;
+      if (!canvas) return null;
+      const rect = canvas.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return null;
+      return {
+        x: clamp((clientX - rect.left) / rect.width, 0, 1),
+        y: clamp((clientY - rect.top) / rect.height, 0, 1),
+        rect,
+      };
+    };
+
+    const isNearSplitHandle = (clientX: number): boolean => {
+      if (!splitEnabled || !canvasRef.current) return false;
+      const rect = canvasRef.current.getBoundingClientRect();
+      if (rect.width <= 0) return false;
+      const splitPixelX = rect.left + rect.width * splitX;
+      return Math.abs(clientX - splitPixelX) <= 28 || viewRef.current.scale <= 1.01;
+    };
+
+    const updateSplitFromClientX = (clientX: number) => {
+      if (!onSplitXChange || !canvasRef.current) return;
+      const rect = canvasRef.current.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const next = clamp((clientX - rect.left) / rect.width, 0.1, 0.9);
+      onSplitXChange(next);
+    };
+
+    const tryUpdateFocusPoint = (clientX: number, clientY: number) => {
+      if (!isSelectiveFocusActive || !onFocusChange) return;
+      const coords = getCanvasNormalizedCoords(clientX, clientY);
+      if (!coords) return;
+      onFocusChange(coords.x, coords.y);
+      revealFocusRing();
+    };
 
     const scheduleHoldPreview = () => {
       clearHoldTimer();
       holdTimerRef.current = window.setTimeout(() => {
         if (gestureRef.current.mode === 'single' && !gestureRef.current.moved) {
+          gestureRef.current.heldOriginal = true;
           toggleOriginal(true);
         }
       }, HOLD_DELAY_MS);
@@ -218,12 +307,32 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
           midX: (t1.clientX + t2.clientX) / 2 - centerX,
           midY: (t1.clientY + t2.clientY) / 2 - centerY,
           moved: true,
+          heldOriginal: false,
         };
         return;
       }
 
       if (e.touches.length === 1) {
         const t = e.touches[0];
+        if (splitEnabled && isNearSplitHandle(t.clientX)) {
+          clearHoldTimer();
+          gestureRef.current = {
+            mode: 'split',
+            startX: t.clientX,
+            startY: t.clientY,
+            originPanX: viewRef.current.x,
+            originPanY: viewRef.current.y,
+            startDist: 1,
+            startScale: viewRef.current.scale,
+            midX: 0,
+            midY: 0,
+            moved: false,
+            heldOriginal: false,
+          };
+          updateSplitFromClientX(t.clientX);
+          return;
+        }
+
         gestureRef.current = {
           mode: 'single',
           startX: t.clientX,
@@ -235,14 +344,23 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
           midX: 0,
           midY: 0,
           moved: false,
+          heldOriginal: false,
         };
-        scheduleHoldPreview();
+        if (!splitEnabled) {
+          scheduleHoldPreview();
+        }
       }
     };
 
     const handleTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
       if (!image) return;
       const g = gestureRef.current;
+
+      if (e.touches.length === 1 && g.mode === 'split') {
+        g.moved = true;
+        updateSplitFromClientX(e.touches[0].clientX);
+        return;
+      }
 
       if (e.touches.length === 2 && g.mode === 'pinch') {
         const t1 = e.touches[0];
@@ -290,6 +408,14 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
       clearHoldTimer();
       toggleOriginal(false);
 
+      const g = gestureRef.current;
+      if (e.touches.length === 0 && g.mode === 'single' && !g.moved && !g.heldOriginal) {
+        const changed = e.changedTouches[0];
+        if (changed) {
+          tryUpdateFocusPoint(changed.clientX, changed.clientY);
+        }
+      }
+
       if (e.touches.length === 1) {
         const t = e.touches[0];
         gestureRef.current = {
@@ -300,6 +426,7 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
           originPanX: viewRef.current.x,
           originPanY: viewRef.current.y,
           moved: true,
+          heldOriginal: false,
         };
       } else if (e.touches.length === 0) {
         gestureRef.current.mode = 'none';
@@ -308,6 +435,26 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
 
     const handleMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
       if (!image || e.button !== 0) return;
+
+      if (splitEnabled && isNearSplitHandle(e.clientX)) {
+        clearHoldTimer();
+        gestureRef.current = {
+          mode: 'split',
+          startX: e.clientX,
+          startY: e.clientY,
+          originPanX: viewRef.current.x,
+          originPanY: viewRef.current.y,
+          startDist: 1,
+          startScale: viewRef.current.scale,
+          midX: 0,
+          midY: 0,
+          moved: false,
+          heldOriginal: false,
+        };
+        updateSplitFromClientX(e.clientX);
+        return;
+      }
+
       gestureRef.current = {
         mode: 'single',
         startX: e.clientX,
@@ -319,13 +466,24 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
         midX: 0,
         midY: 0,
         moved: false,
+        heldOriginal: false,
       };
-      scheduleHoldPreview();
+      if (!splitEnabled) {
+        scheduleHoldPreview();
+      }
     };
 
     const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
-      if (!image || gestureRef.current.mode !== 'single') return;
+      if (!image) return;
       const g = gestureRef.current;
+
+      if (g.mode === 'split') {
+        g.moved = true;
+        updateSplitFromClientX(e.clientX);
+        return;
+      }
+
+      if (g.mode !== 'single') return;
       const dx = e.clientX - g.startX;
       const dy = e.clientY - g.startY;
 
@@ -340,10 +498,16 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
       }
     };
 
-    const handleMouseUpOrLeave = () => {
-      if (gestureRef.current.mode === 'none') return;
+    const handleMouseUpOrLeave = (e: React.MouseEvent<HTMLDivElement>) => {
+      const g = gestureRef.current;
+      if (g.mode === 'none') return;
       clearHoldTimer();
       toggleOriginal(false);
+
+      if (e.type === 'mouseup' && g.mode === 'single' && !g.moved && !g.heldOriginal) {
+        tryUpdateFocusPoint(e.clientX, e.clientY);
+      }
+
       gestureRef.current.mode = 'none';
     };
 
@@ -362,7 +526,7 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
     return (
       <div
         ref={containerRef}
-        className="relative flex-1 min-h-0 w-full overflow-hidden touch-none flex items-center justify-center bg-[#121214]"
+        className="relative flex-1 min-h-0 w-full overflow-hidden touch-none flex items-center justify-center bg-[#09090b]"
         onContextMenu={(e) => e.preventDefault()}
         onTouchStart={handleTouchStart}
         onTouchMove={handleTouchMove}
@@ -377,7 +541,7 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
         <div
           className={
             image
-              ? 'w-full h-full flex items-center justify-center p-2 will-change-transform'
+              ? 'w-full h-full flex items-center justify-center p-1 will-change-transform'
               : 'hidden'
           }
           style={{
@@ -385,10 +549,47 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
             transformOrigin: 'center center',
           }}
         >
-          <canvas
-            ref={canvasRef}
-            className="max-w-full max-h-full w-auto h-auto object-contain pointer-events-none"
-          />
+          <div className="relative max-w-full max-h-full flex items-center justify-center">
+            <canvas
+              ref={canvasRef}
+              className="max-w-full max-h-full w-auto h-auto object-contain pointer-events-none block"
+            />
+
+            {image && splitEnabled && (
+              <>
+                <div
+                  className="pointer-events-none absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-7 h-7 rounded-full bg-zinc-950/85 border-2 border-white shadow-lg flex items-center justify-center"
+                  style={{ left: `${splitX * 100}%` }}
+                >
+                  <div className="w-2.5 h-2.5 flex items-center justify-between">
+                    <span className="w-[1.5px] h-2.5 bg-white rounded-full" />
+                    <span className="w-[1.5px] h-2.5 bg-white rounded-full" />
+                  </div>
+                </div>
+
+                <span className="pointer-events-none absolute bottom-2 left-2 rounded-full bg-black/70 border border-white/20 px-2 py-0.5 text-[10px] font-semibold tracking-wider text-zinc-100">
+                  ANTES
+                </span>
+                <span className="pointer-events-none absolute bottom-2 right-2 rounded-full bg-black/70 border border-white/20 px-2 py-0.5 text-[10px] font-semibold tracking-wider text-zinc-100">
+                  DEPOIS
+                </span>
+              </>
+            )}
+
+            {image && isSelectiveFocusActive && focusVisible && (
+              <div
+                className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-amber-400/90 shadow-[0_0_12px_rgba(251,191,36,0.45)] transition-opacity duration-200"
+                style={{
+                  left: `${editState.focusX * 100}%`,
+                  top: `${editState.focusY * 100}%`,
+                  width: `${Math.round(editState.focusRadius * 90)}px`,
+                  height: `${Math.round(editState.focusRadius * 90)}px`,
+                }}
+              >
+                <div className="absolute left-1/2 top-1/2 w-1.5 h-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-amber-400" />
+              </div>
+            )}
+          </div>
         </div>
 
         {!image && (
@@ -401,8 +602,8 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
           </button>
         )}
 
-        {image && showOriginal && (
-          <span className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 rounded bg-black/75 px-2.5 py-1 text-[11px] font-medium tracking-wide text-zinc-200">
+        {image && showOriginal && !splitEnabled && (
+          <span className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 rounded-full bg-black/75 border border-white/15 px-3 py-1 text-[11px] font-medium tracking-wide text-zinc-100">
             Antes
           </span>
         )}
@@ -413,7 +614,7 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
             onClick={resetViewport}
             onTouchStart={(e) => e.stopPropagation()}
             onMouseDown={(e) => e.stopPropagation()}
-            className="absolute bottom-3 right-3 rounded bg-black/75 px-2 py-1 text-[11px] tabular-nums text-zinc-300 border border-zinc-800 active:bg-zinc-900"
+            className="absolute bottom-3 right-3 rounded-full bg-black/75 px-2.5 py-1 text-[11px] tabular-nums text-zinc-200 border border-zinc-800 active:bg-zinc-900"
           >
             {scale.toFixed(1)}×
           </button>

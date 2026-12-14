@@ -7,6 +7,7 @@ export interface ExportImageOptions {
   format?: ExportImageFormat;
   quality?: number;
   preferPicturesDirectory?: boolean;
+  comparison?: boolean;
 }
 
 export interface ExportImageResult {
@@ -31,6 +32,7 @@ export function generateUniqueExportFileName(
   format: ExportImageFormat = 'jpeg',
   date = new Date(),
   collisionIndex = 0,
+  comparison = false,
 ): string {
   const yyyy = date.getFullYear();
   const mm = pad2(date.getMonth() + 1);
@@ -40,7 +42,8 @@ export function generateUniqueExportFileName(
   const ss = pad2(date.getSeconds());
   const ext = format === 'png' ? 'png' : 'jpg';
   const suffix = collisionIndex > 0 ? `_${collisionIndex}` : '';
-  return `LuminaRaw_${yyyy}${mm}${dd}_${hh}${min}${ss}${suffix}.${ext}`;
+  const prefix = comparison ? 'LuminaRaw_Compare' : 'LuminaRaw';
+  return `${prefix}_${yyyy}${mm}${dd}_${hh}${min}${ss}${suffix}.${ext}`;
 }
 
 function blobToBase64(blob: Blob): Promise<string> {
@@ -96,15 +99,16 @@ async function resolveNonDestructiveFileName(
   folderPath: string,
   format: ExportImageFormat,
   now: Date,
+  comparison = false,
 ): Promise<string> {
   for (let attempt = 0; attempt < 100; attempt++) {
-    const candidate = generateUniqueExportFileName(format, now, attempt);
+    const candidate = generateUniqueExportFileName(format, now, attempt, comparison);
     const exists = await fileExists(directory, `${folderPath}/${candidate}`);
     if (!exists) {
       return candidate;
     }
   }
-  return generateUniqueExportFileName(format, now, now.getMilliseconds() + 100);
+  return generateUniqueExportFileName(format, now, now.getMilliseconds() + 100, comparison);
 }
 
 export async function exportEditedImage(
@@ -114,12 +118,13 @@ export async function exportEditedImage(
   const format: ExportImageFormat = options?.format ?? 'jpeg';
   const mimeType: 'image/jpeg' | 'image/png' = format === 'png' ? 'image/png' : 'image/jpeg';
   const quality = Math.min(1, Math.max(0.1, options?.quality ?? 0.95));
+  const comparison = Boolean(options?.comparison);
   const now = new Date();
 
   const blob = typeof source === 'function' ? await source(mimeType, quality) : source;
 
   if (!Capacitor.isNativePlatform()) {
-    const fileName = generateUniqueExportFileName(format, now);
+    const fileName = generateUniqueExportFileName(format, now, 0, comparison);
     triggerBrowserDownload(blob, fileName);
     return {
       fileName,
@@ -138,6 +143,7 @@ export async function exportEditedImage(
         PICTURES_EXPORT_DIR,
         format,
         now,
+        comparison,
       );
       const picRelativePath = `${PICTURES_EXPORT_DIR}/${picFileName}`;
       const savedPic = await Filesystem.writeFile({
@@ -164,6 +170,7 @@ export async function exportEditedImage(
     DOCUMENTS_EXPORT_DIR,
     format,
     now,
+    comparison,
   );
   const docRelativePath = `${DOCUMENTS_EXPORT_DIR}/${docFileName}`;
   const savedDoc = await Filesystem.writeFile({

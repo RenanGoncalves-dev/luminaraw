@@ -9,6 +9,15 @@ import {
 export interface RenderOptions {
   showOriginal?: boolean;
   lutIntensity?: number;
+  splitEnabled?: boolean;
+  splitX?: number;
+  showSplitLine?: boolean;
+}
+
+export interface ExportImageOptions {
+  splitEnabled?: boolean;
+  splitX?: number;
+  drawSplitLabels?: boolean;
 }
 
 const VERTEX_SHADER_SOURCE = `#version 300 es
@@ -36,6 +45,9 @@ uniform sampler3D u_lutTex;
 uniform vec2 u_resolution;
 uniform vec2 u_texelSize;
 uniform bool u_showOriginal;
+uniform bool u_splitEnabled;
+uniform float u_splitX;
+uniform bool u_showSplitLine;
 
 uniform float u_temperature;
 uniform float u_tint;
@@ -77,6 +89,17 @@ uniform float u_blur;
 uniform float u_radialBlur;
 uniform float u_chromaticAberration;
 uniform float u_bloom;
+uniform float u_portraitBlur;
+uniform vec2 u_focusPos;
+uniform float u_focusRadius;
+uniform float u_tiltShiftLinear;
+uniform float u_cameraBlur;
+uniform float u_zoomBlur;
+uniform float u_cameraShake;
+uniform float u_spinBlur;
+uniform float u_motionBlur;
+uniform float u_motionAngle;
+uniform float u_prismGlow;
 
 uniform bool u_hasCurves;
 uniform bool u_hasLut;
@@ -203,10 +226,21 @@ float hash12(vec2 p) {
   return fract((p3.x + p3.y) * p3.z);
 }
 
+vec4 applySplitOverlay(vec4 baseOut) {
+  if (!u_splitEnabled || !u_showSplitLine) {
+    return baseOut;
+  }
+  float distPx = abs(v_uv.x - u_splitX) * u_resolution.x;
+  float shadowAlpha = smoothstep(3.5, 1.0, distPx) * 0.45;
+  float lineAlpha = 1.0 - smoothstep(0.8, 1.35, distPx);
+  vec3 col = mix(baseOut.rgb * (1.0 - shadowAlpha), vec3(1.0), lineAlpha);
+  return vec4(col, baseOut.a);
+}
+
 void main() {
   vec4 src = texture(u_imageTex, v_uv);
-  if (u_showOriginal) {
-    outColor = src;
+  if (u_showOriginal || (u_splitEnabled && v_uv.x < u_splitX)) {
+    outColor = applySplitOverlay(src);
     return;
   }
 
@@ -222,16 +256,26 @@ void main() {
     baseRgb.b = texture(u_imageTex, clamp(v_uv - caShift, 0.0, 1.0)).b;
   }
 
+  vec2 aspect = vec2(u_resolution.x / max(u_resolution.y, 1.0), 1.0);
+  float focusDist = distance(v_uv * aspect, u_focusPos * aspect);
+  float portraitMask = smoothstep(u_focusRadius, u_focusRadius + 0.35, focusDist);
+  float linearMask = smoothstep(0.15, 0.45, abs(v_uv.y - u_focusPos.y));
   float radialMask = smoothstep(0.25, 0.85, centerDist);
-  float blurStrength = max(u_blur, 0.0) + max(u_radialBlur, 0.0) * radialMask;
+
+  float blurStrength =
+    max(u_blur, 0.0) +
+    max(u_radialBlur, 0.0) * radialMask +
+    max(u_portraitBlur, 0.0) * portraitMask +
+    max(u_tiltShiftLinear, 0.0) * linearMask;
+
   if (blurStrength > 1e-4) {
-    vec2 blurRadius = u_texelSize * (blurStrength * 22.0 * resScale);
+    vec2 blurRadius = u_texelSize * (blurStrength * 24.0 * resScale);
     vec3 blurSum = baseRgb;
     float weightSum = 1.0;
 
-    for (int i = 0; i < 12; i++) {
+    for (int i = 0; i < 16; i++) {
       float fi = float(i);
-      float r = sqrt((fi + 0.5) / 12.0);
+      float r = sqrt((fi + 0.5) / 16.0);
       float theta = fi * GOLDEN_ANGLE;
       vec2 offset = vec2(cos(theta), sin(theta)) * r * blurRadius;
       vec3 tap = texture(u_imageTex, clamp(v_uv + offset, 0.0, 1.0)).rgb;
@@ -242,6 +286,101 @@ void main() {
 
     vec3 blurred = blurSum / weightSum;
     baseRgb = mix(baseRgb, blurred, clamp(blurStrength * 2.5, 0.0, 1.0));
+  }
+
+  if (u_cameraBlur > 1e-4) {
+    vec2 bokehRadius = u_texelSize * (u_cameraBlur * 26.0 * resScale);
+    vec3 bokehSum = baseRgb;
+    float bokehWeight = 1.0;
+
+    for (int i = 0; i < 16; i++) {
+      float fi = float(i);
+      float r = sqrt((fi + 0.5) / 16.0);
+      float theta = fi * GOLDEN_ANGLE;
+      vec2 offset = vec2(cos(theta), sin(theta)) * r * bokehRadius;
+      vec3 tap = texture(u_imageTex, clamp(v_uv + offset, 0.0, 1.0)).rgb;
+      float tapLuma = dot(tap, LUMA);
+      float w = exp(-1.5 * r * r) * (1.0 + 3.5 * smoothstep(0.65, 1.0, tapLuma));
+      bokehSum += tap * w;
+      bokehWeight += w;
+    }
+
+    baseRgb = mix(baseRgb, bokehSum / bokehWeight, clamp(u_cameraBlur * 1.4, 0.0, 1.0));
+  }
+
+  if (u_zoomBlur > 1e-4) {
+    vec3 zoomSum = baseRgb;
+    float zoomWeight = 1.0;
+    vec2 zoomDir = centerOffset * (u_zoomBlur * 0.22);
+
+    for (int i = 1; i <= 15; i++) {
+      float t = float(i) / 15.0;
+      float w = 1.0 - t * 0.65;
+      vec2 sampleUv = clamp(v_uv - zoomDir * t, 0.0, 1.0);
+      zoomSum += texture(u_imageTex, sampleUv).rgb * w;
+      zoomWeight += w;
+    }
+
+    baseRgb = zoomSum / zoomWeight;
+  }
+
+  if (u_spinBlur > 1e-4) {
+    vec3 spinSum = vec3(0.0);
+    float maxArc = u_spinBlur * 0.24;
+
+    for (int i = 0; i < 12; i++) {
+      float t = (float(i) / 11.0) - 0.5;
+      float ang = t * maxArc;
+      float cs = cos(ang);
+      float sn = sin(ang);
+      vec2 rotated = vec2(
+        centerOffset.x * cs - centerOffset.y * sn,
+        centerOffset.x * sn + centerOffset.y * cs
+      );
+      spinSum += texture(u_imageTex, clamp(vec2(0.5) + rotated, 0.0, 1.0)).rgb;
+    }
+
+    baseRgb = mix(baseRgb, spinSum / 12.0, clamp(u_spinBlur * 1.6, 0.0, 1.0));
+  }
+
+  if (u_motionBlur > 1e-4) {
+    float rad = u_motionAngle * (PI / 180.0);
+    vec2 motionVec = vec2(cos(rad), sin(rad)) * u_texelSize * (u_motionBlur * 40.0 * resScale);
+    vec3 motionSum = vec3(0.0);
+
+    for (int i = 0; i < 12; i++) {
+      float t = (float(i) / 11.0) - 0.5;
+      motionSum += texture(u_imageTex, clamp(v_uv + motionVec * t, 0.0, 1.0)).rgb;
+    }
+
+    baseRgb = mix(baseRgb, motionSum / 12.0, clamp(u_motionBlur * 1.5, 0.0, 1.0));
+  }
+
+  if (u_cameraShake > 1e-4) {
+    vec2 shakeScale = u_texelSize * (u_cameraShake * 28.0 * resScale);
+    vec3 shakeSum = baseRgb;
+    float shakeWeight = 1.0;
+
+    for (int i = 1; i <= 8; i++) {
+      float phase = float(i) / 8.0;
+      vec2 traj = vec2(
+        sin(phase * 2.0 * PI) * 0.85 + cos(phase * PI) * 0.25,
+        cos(phase * 4.0 * PI) * 0.55 + sin(phase * PI) * 0.35
+      ) * shakeScale;
+      float w = 1.0 - phase * 0.35;
+      vec2 uvCenter = clamp(v_uv + traj, 0.0, 1.0);
+      vec2 uvR = clamp(v_uv + traj * 1.35, 0.0, 1.0);
+      vec2 uvB = clamp(v_uv + traj * 0.65, 0.0, 1.0);
+      vec3 tap = vec3(
+        texture(u_imageTex, uvR).r,
+        texture(u_imageTex, uvCenter).g,
+        texture(u_imageTex, uvB).b
+      );
+      shakeSum += tap * w;
+      shakeWeight += w;
+    }
+
+    baseRgb = shakeSum / shakeWeight;
   }
 
   if (u_noiseReduction > 1e-4 || u_sharpening > 1e-4 || abs(u_texture) > 1e-4) {
@@ -502,6 +641,29 @@ void main() {
     color = clamp(color + glow, 0.0, 1.0);
   }
 
+  if (u_prismGlow > 1e-4) {
+    vec2 prismShift = u_texelSize * (u_prismGlow * 18.0 * resScale);
+    vec2 prismDir = centerDist > 1e-5 ? (centerOffset / centerDist) : vec2(0.7071, -0.7071);
+    vec2 p1 = clamp(v_uv + prismDir * prismShift, 0.0, 1.0);
+    vec2 p2 = clamp(v_uv - prismDir * prismShift * 0.85, 0.0, 1.0);
+    vec2 p3 = clamp(v_uv + vec2(-prismDir.y, prismDir.x) * prismShift * 0.7, 0.0, 1.0);
+
+    vec3 s1 = texture(u_imageTex, p1).rgb;
+    vec3 s2 = texture(u_imageTex, p2).rgb;
+    vec3 s3 = texture(u_imageTex, p3).rgb;
+
+    float e1 = smoothstep(0.66, 1.0, dot(s1, LUMA));
+    float e2 = smoothstep(0.66, 1.0, dot(s2, LUMA));
+    float e3 = smoothstep(0.66, 1.0, dot(s3, LUMA));
+
+    vec3 halation = vec3(
+      s1.r * e1 * 1.15 + s3.r * e3 * 0.35,
+      s3.g * e3 * 0.85 + s1.g * e1 * 0.25,
+      s2.b * e2 * 1.15 + s3.b * e3 * 0.35
+    );
+    color = clamp(color + halation * (u_prismGlow * 0.48), 0.0, 1.0);
+  }
+
   if (abs(u_vignette) > 1e-4) {
     vec2 centered = (v_uv - 0.5) * 2.0;
     float radius = length(centered) / 1.41421356;
@@ -523,7 +685,7 @@ void main() {
     color = clamp(color + noise * (u_grain * 0.14 * grainMask), 0.0, 1.0);
   }
 
-  outColor = vec4(color, src.a);
+  outColor = applySplitOverlay(vec4(color, src.a));
 }
 `;
 
@@ -534,6 +696,9 @@ interface UniformLocations {
   u_resolution: WebGLUniformLocation | null;
   u_texelSize: WebGLUniformLocation | null;
   u_showOriginal: WebGLUniformLocation | null;
+  u_splitEnabled: WebGLUniformLocation | null;
+  u_splitX: WebGLUniformLocation | null;
+  u_showSplitLine: WebGLUniformLocation | null;
   u_temperature: WebGLUniformLocation | null;
   u_tint: WebGLUniformLocation | null;
   u_exposure: WebGLUniformLocation | null;
@@ -570,6 +735,17 @@ interface UniformLocations {
   u_radialBlur: WebGLUniformLocation | null;
   u_chromaticAberration: WebGLUniformLocation | null;
   u_bloom: WebGLUniformLocation | null;
+  u_portraitBlur: WebGLUniformLocation | null;
+  u_focusPos: WebGLUniformLocation | null;
+  u_focusRadius: WebGLUniformLocation | null;
+  u_tiltShiftLinear: WebGLUniformLocation | null;
+  u_cameraBlur: WebGLUniformLocation | null;
+  u_zoomBlur: WebGLUniformLocation | null;
+  u_cameraShake: WebGLUniformLocation | null;
+  u_spinBlur: WebGLUniformLocation | null;
+  u_motionBlur: WebGLUniformLocation | null;
+  u_motionAngle: WebGLUniformLocation | null;
+  u_prismGlow: WebGLUniformLocation | null;
   u_hasCurves: WebGLUniformLocation | null;
   u_hasLut: WebGLUniformLocation | null;
   u_lutSize: WebGLUniformLocation | null;
@@ -622,6 +798,9 @@ export class WebGLProcessor {
   private currentState: EditState = createDefaultEditState();
   private _showOriginal = false;
   private lutIntensity = 1.0;
+  private splitEnabled = false;
+  private splitX = 0.5;
+  private showSplitLine = true;
 
   private imageWidth = 0;
   private imageHeight = 0;
@@ -728,6 +907,9 @@ export class WebGLProcessor {
       u_resolution: gl.getUniformLocation(program, 'u_resolution'),
       u_texelSize: gl.getUniformLocation(program, 'u_texelSize'),
       u_showOriginal: gl.getUniformLocation(program, 'u_showOriginal'),
+      u_splitEnabled: gl.getUniformLocation(program, 'u_splitEnabled'),
+      u_splitX: gl.getUniformLocation(program, 'u_splitX'),
+      u_showSplitLine: gl.getUniformLocation(program, 'u_showSplitLine'),
       u_temperature: gl.getUniformLocation(program, 'u_temperature'),
       u_tint: gl.getUniformLocation(program, 'u_tint'),
       u_exposure: gl.getUniformLocation(program, 'u_exposure'),
@@ -767,6 +949,17 @@ export class WebGLProcessor {
       u_radialBlur: gl.getUniformLocation(program, 'u_radialBlur'),
       u_chromaticAberration: gl.getUniformLocation(program, 'u_chromaticAberration'),
       u_bloom: gl.getUniformLocation(program, 'u_bloom'),
+      u_portraitBlur: gl.getUniformLocation(program, 'u_portraitBlur'),
+      u_focusPos: gl.getUniformLocation(program, 'u_focusPos'),
+      u_focusRadius: gl.getUniformLocation(program, 'u_focusRadius'),
+      u_tiltShiftLinear: gl.getUniformLocation(program, 'u_tiltShiftLinear'),
+      u_cameraBlur: gl.getUniformLocation(program, 'u_cameraBlur'),
+      u_zoomBlur: gl.getUniformLocation(program, 'u_zoomBlur'),
+      u_cameraShake: gl.getUniformLocation(program, 'u_cameraShake'),
+      u_spinBlur: gl.getUniformLocation(program, 'u_spinBlur'),
+      u_motionBlur: gl.getUniformLocation(program, 'u_motionBlur'),
+      u_motionAngle: gl.getUniformLocation(program, 'u_motionAngle'),
+      u_prismGlow: gl.getUniformLocation(program, 'u_prismGlow'),
       u_hasCurves: gl.getUniformLocation(program, 'u_hasCurves'),
       u_hasLut: gl.getUniformLocation(program, 'u_hasLut'),
       u_lutSize: gl.getUniformLocation(program, 'u_lutSize'),
@@ -1146,6 +1339,15 @@ export class WebGLProcessor {
     if (options?.lutIntensity !== undefined) {
       this.lutIntensity = Math.min(1, Math.max(0, options.lutIntensity));
     }
+    if (options?.splitEnabled !== undefined) {
+      this.splitEnabled = options.splitEnabled;
+    }
+    if (options?.splitX !== undefined) {
+      this.splitX = Math.min(0.95, Math.max(0.05, options.splitX));
+    }
+    if (options?.showSplitLine !== undefined) {
+      this.showSplitLine = options.showSplitLine;
+    }
 
     if (this.exporting || !this.imageLoaded || !this.program || !this.imageTexture) return;
 
@@ -1182,6 +1384,9 @@ export class WebGLProcessor {
     gl.uniform2f(u.u_resolution, width, height);
     gl.uniform2f(u.u_texelSize, 1 / width, 1 / height);
     gl.uniform1i(u.u_showOriginal, this._showOriginal ? 1 : 0);
+    gl.uniform1i(u.u_splitEnabled, this.splitEnabled ? 1 : 0);
+    gl.uniform1f(u.u_splitX, this.splitX);
+    gl.uniform1i(u.u_showSplitLine, this.showSplitLine ? 1 : 0);
 
     gl.uniform1f(u.u_temperature, s.temperature / 100);
     gl.uniform1f(u.u_tint, s.tint / 100);
@@ -1237,6 +1442,17 @@ export class WebGLProcessor {
     gl.uniform1f(u.u_radialBlur, s.radialBlur / 100);
     gl.uniform1f(u.u_chromaticAberration, s.chromaticAberration / 100);
     gl.uniform1f(u.u_bloom, s.bloom / 100);
+    gl.uniform1f(u.u_portraitBlur, s.portraitBlur / 100);
+    gl.uniform2f(u.u_focusPos, s.focusX, s.focusY);
+    gl.uniform1f(u.u_focusRadius, s.focusRadius);
+    gl.uniform1f(u.u_tiltShiftLinear, s.tiltShiftLinear / 100);
+    gl.uniform1f(u.u_cameraBlur, s.cameraBlur / 100);
+    gl.uniform1f(u.u_zoomBlur, s.zoomBlur / 100);
+    gl.uniform1f(u.u_cameraShake, s.cameraShake / 100);
+    gl.uniform1f(u.u_spinBlur, s.spinBlur / 100);
+    gl.uniform1f(u.u_motionBlur, s.motionBlur / 100);
+    gl.uniform1f(u.u_motionAngle, s.motionAngle);
+    gl.uniform1f(u.u_prismGlow, s.prismGlow / 100);
 
     gl.uniform1i(u.u_hasCurves, this.cachedHasActiveCurves ? 1 : 0);
     gl.uniform1i(u.u_hasLut, hasLut ? 1 : 0);
@@ -1256,6 +1472,7 @@ export class WebGLProcessor {
   public async exportImage(
     mimeType: 'image/jpeg' | 'image/png' = 'image/jpeg',
     quality = 0.92,
+    exportOptions?: ExportImageOptions,
   ): Promise<Blob> {
     if (this.disposed) {
       throw new Error('O processador WebGL já foi liberado.');
@@ -1269,10 +1486,22 @@ export class WebGLProcessor {
 
     this.exporting = true;
     const prevShowOriginal = this._showOriginal;
+    const prevSplitEnabled = this.splitEnabled;
+    const prevSplitX = this.splitX;
+    const prevShowSplitLine = this.showSplitLine;
 
     this.canvas.width = this.imageWidth;
     this.canvas.height = this.imageHeight;
     this._showOriginal = false;
+
+    const useSplit = Boolean(exportOptions?.splitEnabled);
+    this.splitEnabled = useSplit;
+    if (exportOptions?.splitX !== undefined) {
+      this.splitX = Math.min(0.9, Math.max(0.1, exportOptions.splitX));
+    }
+    this.showSplitLine = useSplit;
+
+    let labelCanvas: HTMLCanvasElement | null = null;
 
     try {
       this.syncCurveTexture(this.currentState);
@@ -1281,8 +1510,53 @@ export class WebGLProcessor {
       this.gl.flush();
 
       const clampedQuality = Math.min(1, Math.max(0.1, quality));
+      let targetCanvas: HTMLCanvasElement = this.canvas;
+
+      if (useSplit && exportOptions?.drawSplitLabels) {
+        labelCanvas = document.createElement('canvas');
+        labelCanvas.width = this.imageWidth;
+        labelCanvas.height = this.imageHeight;
+        const ctx = labelCanvas.getContext('2d');
+        if (ctx) {
+          ctx.drawImage(this.canvas, 0, 0);
+          const minSide = Math.min(this.imageWidth, this.imageHeight);
+          const fontSize = Math.max(18, Math.round(minSide * 0.024));
+          const padX = Math.round(fontSize * 0.75);
+          const padY = Math.round(fontSize * 0.42);
+          const margin = Math.round(minSide * 0.03);
+          const pillH = fontSize + padY * 2;
+          const radius = Math.round(pillH * 0.5);
+
+          ctx.font = `600 ${fontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+          ctx.textBaseline = 'middle';
+
+          const drawLabel = (text: string, alignRight: boolean) => {
+            const metrics = ctx.measureText(text);
+            const pillW = Math.round(metrics.width + padX * 2);
+            const x = alignRight ? this.imageWidth - margin - pillW : margin;
+            const y = this.imageHeight - margin - pillH;
+
+            ctx.fillStyle = 'rgba(9, 9, 11, 0.72)';
+            ctx.beginPath();
+            ctx.roundRect(x, y, pillW, pillH, radius);
+            ctx.fill();
+
+            ctx.strokeStyle = 'rgba(255, 255, 255, 0.25)';
+            ctx.lineWidth = Math.max(1, Math.round(fontSize * 0.06));
+            ctx.stroke();
+
+            ctx.fillStyle = '#fafafa';
+            ctx.fillText(text, x + padX, y + pillH / 2 + 1);
+          };
+
+          drawLabel('ANTES', false);
+          drawLabel('DEPOIS', true);
+          targetCanvas = labelCanvas;
+        }
+      }
+
       const blob = await new Promise<Blob>((resolve, reject) => {
-        this.canvas.toBlob(
+        targetCanvas.toBlob(
           (result) => {
             if (result) {
               resolve(result);
@@ -1297,8 +1571,15 @@ export class WebGLProcessor {
 
       return blob;
     } finally {
+      if (labelCanvas) {
+        labelCanvas.width = 0;
+        labelCanvas.height = 0;
+      }
       this.exporting = false;
       this._showOriginal = prevShowOriginal;
+      this.splitEnabled = prevSplitEnabled;
+      this.splitX = prevSplitX;
+      this.showSplitLine = prevShowSplitLine;
       if (!this.disposed && this.imageLoaded) {
         this.applyPreviewDimensions();
         this.syncCurveTexture(this.currentState);

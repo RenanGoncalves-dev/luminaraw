@@ -12,7 +12,7 @@ export interface AdjustmentSlidersProps {
   onLutIntensityChange: (intensity: number) => void;
 }
 
-type CategoryId = 'light' | 'color' | 'detail' | 'hsl' | 'effects';
+type CategoryId = 'light' | 'color' | 'detail' | 'hsl' | 'portrait' | 'camera' | 'effects';
 
 interface SliderConfig {
   key: NumericEditKey;
@@ -20,6 +20,7 @@ interface SliderConfig {
   min: number;
   max: number;
   step: number;
+  defaultValue?: number;
   decimals?: number;
   suffix?: string;
 }
@@ -101,6 +102,36 @@ const CATEGORIES: ReadonlyArray<SliderCategory> = [
     sliders: [],
   },
   {
+    id: 'portrait',
+    title: 'Retrato/Foco',
+    sliders: [
+      { key: 'portraitBlur', label: 'Desfoque de Fundo', min: 0, max: 100, step: 1 },
+      {
+        key: 'focusRadius',
+        label: 'Raio do Foco',
+        min: 0.1,
+        max: 0.8,
+        step: 0.02,
+        defaultValue: 0.3,
+        decimals: 2,
+      },
+      { key: 'tiltShiftLinear', label: 'Tilt-Shift Linear', min: 0, max: 100, step: 1 },
+    ],
+  },
+  {
+    id: 'camera',
+    title: 'Câmera',
+    sliders: [
+      { key: 'cameraBlur', label: 'Camera Blur', min: 0, max: 100, step: 1 },
+      { key: 'zoomBlur', label: 'Zoom Blur', min: 0, max: 100, step: 1 },
+      { key: 'cameraShake', label: 'Camera Shake', min: 0, max: 100, step: 1 },
+      { key: 'spinBlur', label: 'Spin Blur', min: 0, max: 100, step: 1 },
+      { key: 'motionBlur', label: 'Motion Blur', min: 0, max: 100, step: 1 },
+      { key: 'motionAngle', label: 'Ângulo Motion', min: 0, max: 360, step: 1, suffix: '°' },
+      { key: 'prismGlow', label: 'Prisma / Halation', min: 0, max: 100, step: 1 },
+    ],
+  },
+  {
     id: 'effects',
     title: 'Efeitos',
     sliders: [
@@ -116,7 +147,7 @@ const CATEGORIES: ReadonlyArray<SliderCategory> = [
 ];
 
 const DOUBLE_TAP_MS = 320;
-const DRAG_THRESHOLD_PX = 8;
+const DRAG_THRESHOLD_PX = 4;
 
 function clampAndStep(value: number, min: number, max: number, step: number, decimals = 0): number {
   const clamped = Math.min(max, Math.max(min, value));
@@ -139,6 +170,7 @@ interface SafeSliderProps {
   min: number;
   max: number;
   step: number;
+  defaultValue?: number;
   decimals?: number;
   suffix?: string;
   disabled?: boolean;
@@ -153,6 +185,7 @@ const SafeSlider: React.FC<SafeSliderProps> = ({
   min,
   max,
   step,
+  defaultValue = 0,
   decimals = 0,
   suffix = '',
   disabled = false,
@@ -180,7 +213,7 @@ const SafeSlider: React.FC<SafeSliderProps> = ({
     trackWidth: 1,
   });
 
-  const isModified = Math.abs(value) > 1e-4;
+  const isModified = Math.abs(value - defaultValue) > 1e-4;
   const span = Math.max(max - min, 1e-5);
   const percent = Math.min(100, Math.max(0, ((value - min) / span) * 100));
   const zeroPercent = min < 0 && max > 0 ? ((0 - min) / span) * 100 : 0;
@@ -217,7 +250,7 @@ const SafeSlider: React.FC<SafeSliderProps> = ({
     const dy = e.clientY - g.startY;
 
     if (g.status === 'pending') {
-      if (Math.abs(dy) > Math.abs(dx) && Math.abs(dy) > 6) {
+      if (Math.abs(dy) > Math.abs(dx) * 1.4 && Math.abs(dy) > DRAG_THRESHOLD_PX) {
         g.status = 'ignored';
         return;
       }
@@ -227,7 +260,7 @@ const SafeSlider: React.FC<SafeSliderProps> = ({
         try {
           trackRef.current?.setPointerCapture(e.pointerId);
         } catch {
-          // Pointer capture may fail if pointer already lifted
+          // Ignore capture failure
         }
       } else {
         return;
@@ -394,7 +427,9 @@ export const AdjustmentSliders: React.FC<AdjustmentSlidersProps> = ({
       return HSL_COLORS.some((_, idx) => isBandModified(idx));
     }
     if (category.includeLut && hasLut && lutPercent > 0) return true;
-    return category.sliders.some(({ key }) => Math.abs(editState[key]) > 1e-4);
+    return category.sliders.some(
+      ({ key, defaultValue = 0 }) => Math.abs(editState[key] - defaultValue) > 1e-4,
+    );
   };
 
   return (
@@ -493,20 +528,23 @@ export const AdjustmentSliders: React.FC<AdjustmentSlidersProps> = ({
               />
             )}
 
-            {currentCategory.sliders.map(({ key, label, min, max, step, decimals, suffix }) => (
-              <SafeSlider
-                key={key}
-                label={label}
-                value={editState[key]}
-                min={min}
-                max={max}
-                step={step}
-                decimals={decimals}
-                suffix={suffix}
-                onChange={(next) => onChange(key, next)}
-                onReset={() => onChange(key, 0)}
-              />
-            ))}
+            {currentCategory.sliders.map(
+              ({ key, label, min, max, step, defaultValue = 0, decimals, suffix }) => (
+                <SafeSlider
+                  key={key}
+                  label={label}
+                  value={editState[key]}
+                  min={min}
+                  max={max}
+                  step={step}
+                  defaultValue={defaultValue}
+                  decimals={decimals}
+                  suffix={suffix}
+                  onChange={(next) => onChange(key, next)}
+                  onReset={() => onChange(key, defaultValue)}
+                />
+              ),
+            )}
           </div>
         )}
       </div>
