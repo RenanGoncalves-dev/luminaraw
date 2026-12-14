@@ -449,30 +449,6 @@ void main() {
 
     baseRgb = shakeSum / shakeWeight;
   }
-    vec3 shakeSum = baseRgb;
-    float shakeWeight = 1.0;
-
-    for (int i = 1; i <= 8; i++) {
-      float phase = float(i) / 8.0;
-      vec2 traj = vec2(
-        sin(phase * 2.0 * PI) * 0.85 + cos(phase * PI) * 0.25,
-        cos(phase * 4.0 * PI) * 0.55 + sin(phase * PI) * 0.35
-      ) * shakeScale;
-      float w = 1.0 - phase * 0.35;
-      vec2 uvCenter = clamp(v_uv + traj, 0.0, 1.0);
-      vec2 uvR = clamp(v_uv + traj * 1.35, 0.0, 1.0);
-      vec2 uvB = clamp(v_uv + traj * 0.65, 0.0, 1.0);
-      vec3 tap = vec3(
-        texture(u_imageTex, uvR).r,
-        texture(u_imageTex, uvCenter).g,
-        texture(u_imageTex, uvB).b
-      );
-      shakeSum += tap * w;
-      shakeWeight += w;
-    }
-
-    baseRgb = shakeSum / shakeWeight;
-  }
 
   if (u_noiseReduction > 1e-4 || u_sharpening > 1e-4 || abs(u_texture) > 1e-4) {
     vec2 fineStep = u_texelSize * (1.2 * resScale);
