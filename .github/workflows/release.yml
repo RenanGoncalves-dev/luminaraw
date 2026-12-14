@@ -1,0 +1,59 @@
+name: Build Desktop (Windows & Linux)
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: ubuntu-22.04
+            target: linux-x86_64
+            args: --bundles appimage
+          - platform: windows-latest
+            target: windows-x64
+            args: --bundles nsis
+
+    runs-on: ${{ matrix.platform }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Instalar dependências Linux (WebKitGTK)
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
+      - name: Instalar dependências JS e compilar Tauri
+        run: |
+          npm ci
+          npx tauri build ${{ matrix.args }}
+
+      - name: Renomear e anexar binários na Release do GitHub
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          mkdir -p dist-release
+          if [ "${{ matrix.target }}" = "linux-x86_64" ]; then
+            cp src-tauri/target/release/bundle/appimage/*.AppImage "dist-release/LuminaRaw-${TAG}-linux-x86_64.AppImage"
+          else
+            cp src-tauri/target/release/bundle/nsis/*-setup.exe "dist-release/LuminaRaw-${TAG}-windows-x64-setup.exe"
+          fi
+          gh release upload "$TAG" dist-release/* --clobber
