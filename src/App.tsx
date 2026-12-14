@@ -5,6 +5,7 @@ import {
   Columns2,
   Download,
   FolderInput,
+  FolderUp,
   ImagePlus,
   MoreHorizontal,
   Plus,
@@ -15,14 +16,19 @@ import {
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AdjustmentSliders, HslChannelKey } from './components/AdjustmentSliders';
 import { EditorCanvas, EditorCanvasHandle } from './components/EditorCanvas';
+import { FocusPanel } from './components/FocusPanel';
 import { BUILT_IN_PRESETS, BuiltInPreset } from './data/builtInPresets';
 import { ExportImageFormat, exportEditedImage } from './services/imageExportService';
+import {
+  BulkImportResult,
+  pickLocalFolderPresets,
+  pickMultiplePresets,
+} from './services/presetFolderPicker';
 import {
   StoredPreset,
   exportPresetToDocuments,
   getSharedFolderPath,
   getSharedStorageConsent,
-  importPresetFiles,
   importPresetsFromDocuments,
   listStoredPresets,
   removeStoredPreset,
@@ -30,7 +36,13 @@ import {
   setSharedStorageConsent,
 } from './services/presetStorage';
 import { clearSession, loadSession, saveSession } from './services/sessionStorage';
-import { EditState, NumericEditKey, createDefaultEditState } from './types/editor';
+import {
+  BokehType,
+  EditState,
+  FocusMode,
+  NumericEditKey,
+  createDefaultEditState,
+} from './types/editor';
 
 interface PillNotice {
   type: 'warning' | 'error';
@@ -79,7 +91,6 @@ export const App: React.FC = () => {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<EditorCanvasHandle | null>(null);
   const photoInputRef = useRef<HTMLInputElement | null>(null);
-  const presetInputRef = useRef<HTMLInputElement | null>(null);
   const activeObjectUrlRef = useRef<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const sessionHydratedRef = useRef(false);
@@ -92,11 +103,21 @@ export const App: React.FC = () => {
   const [lutIntensity, setLutIntensity] = useState(1);
   const [presets, setPresets] = useState<StoredPreset[]>([]);
   const [activePresetId, setActivePresetId] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<'presets' | 'ajustes'>('ajustes');
+  const [activeTab, setActiveTab] = useState<'presets' | 'ajustes' | 'foco'>('ajustes');
 
   const [splitEnabled, setSplitEnabled] = useState(false);
   const [splitX, setSplitX] = useState(0.5);
   const [exportComparison, setExportComparison] = useState(false);
+
+  const [brushRadius, setBrushRadius] = useState(0.08);
+  const [brushErase, setBrushErase] = useState(false);
+  const [showMaskOverlay, setShowMaskOverlay] = useState(true);
+  const [canUndoMask, setCanUndoMask] = useState(false);
+
+  const [importProgress, setImportProgress] = useState<{
+    current: number;
+    total: number;
+  } | null>(null);
 
   const [notice, setNotice] = useState<PillNotice | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -266,9 +287,16 @@ export const App: React.FC = () => {
     setEditState((prev) => ({
       ...createDefaultEditState(),
       lut3d: prev.lut3d,
+      focusMode: prev.focusMode,
+      bokehType: prev.bokehType,
+      blurIntensity: prev.blurIntensity,
       focusX: prev.focusX,
       focusY: prev.focusY,
       focusRadius: prev.focusRadius,
+      focusAngle: prev.focusAngle,
+      focusTransition: prev.focusTransition,
+      edgeMarginTolerance: prev.edgeMarginTolerance,
+      invertFocusMask: prev.invertFocusMask,
       ...preset.changes,
     }));
     setNotice(null);
@@ -342,38 +370,74 @@ export const App: React.FC = () => {
     }
   };
 
-  const handlePresetSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(e.target.files ?? []);
-    e.target.value = '';
-    if (files.length === 0) return;
+  const finishBulkImport = useCallback(
+    (res: BulkImportResult) => {
+      setImportProgress(null);
+      if (res.cancelled) return;
 
-    const { imported, errors } = await importPresetFiles(files);
+      if (res.imported.length > 0) {
+        setPresets((prev) => mergePresetLists(prev, res.imported));
+        setActiveTab('presets');
 
-    if (imported.length > 0) {
-      setPresets((prev) => mergePresetLists(prev, imported));
-      setActiveTab('presets');
-
-      if (imported.length === 1) {
-        applyPreset(imported[0]);
-      } else {
-        const withWarnings = imported.filter((p) => p.result.warnings.length > 0);
-        if (withWarnings.length > 0 && errors.length === 0) {
-          setNotice({
-            type: 'warning',
-            text:
-              withWarnings.length === 1
-                ? `${withWarnings[0].name}: ${withWarnings[0].result.warnings.join(' · ')}`
-                : `${withWarnings.length} presets com tags ignoradas`,
-          });
-        } else if (errors.length === 0) {
-          setNotice(null);
+        if (res.imported.length === 1) {
+          applyPreset(res.imported[0]);
+        } else {
+          const withWarnings = res.imported.filter((p) => p.result.warnings.length > 0);
+          if (withWarnings.length > 0 && res.errors.length === 0) {
+            setNotice({
+              type: 'warning',
+              text: `${withWarnings.length} presets com tags ignoradas`,
+            });
+          } else if (res.errors.length === 0) {
+            setNotice(null);
+          }
         }
-        showToast(`${imported.length} presets importados`);
-      }
-    }
 
-    if (errors.length > 0) {
-      setNotice({ type: 'error', text: errors[0] });
+        const extra = res.skipped > 0 ? ` (${res.skipped} ignorados)` : '';
+        showToast(`${res.imported.length} preset(s) importado(s)${extra}`);
+      } else if (res.errors.length === 0) {
+        setNotice({
+          type: 'warning',
+          text: 'Nenhum arquivo .xmp, .cube, .acv ou .lrtemplate encontrado.',
+        });
+      }
+
+      if (res.errors.length > 0) {
+        setNotice({ type: 'error', text: res.errors[0] });
+      }
+    },
+    [applyPreset, showToast],
+  );
+
+  const handleBulkPickFiles = async () => {
+    setMenuOpen(false);
+    try {
+      const res = await pickMultiplePresets((current, total) => {
+        setImportProgress({ current, total });
+      });
+      finishBulkImport(res);
+    } catch (err) {
+      setImportProgress(null);
+      setNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Erro ao importar presets.',
+      });
+    }
+  };
+
+  const handleBulkPickFolder = async () => {
+    setMenuOpen(false);
+    try {
+      const res = await pickLocalFolderPresets((current, total) => {
+        setImportProgress({ current, total });
+      });
+      finishBulkImport(res);
+    } catch (err) {
+      setImportProgress(null);
+      setNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Erro ao ler pasta selecionada.',
+      });
     }
   };
 
@@ -513,6 +577,18 @@ export const App: React.FC = () => {
     setEditState((prev) => ({ ...prev, focusX, focusY }));
   }, []);
 
+  const handleFocusModeChange = useCallback((focusMode: FocusMode) => {
+    setEditState((prev) => ({ ...prev, focusMode }));
+  }, []);
+
+  const handleBokehTypeChange = useCallback((bokehType: BokehType) => {
+    setEditState((prev) => ({ ...prev, bokehType }));
+  }, []);
+
+  const handleInvertMaskChange = useCallback((invertFocusMask: boolean) => {
+    setEditState((prev) => ({ ...prev, invertFocusMask }));
+  }, []);
+
   const handleReset = async () => {
     setMenuOpen(false);
     const defaults = createDefaultEditState();
@@ -522,6 +598,7 @@ export const App: React.FC = () => {
     setSplitEnabled(false);
     setSplitX(0.5);
     setNotice(null);
+    canvasRef.current?.clearFocusMask(0);
     canvasRef.current?.resetViewport();
 
     await clearSession();
@@ -598,17 +675,23 @@ export const App: React.FC = () => {
             {menuOpen && (
               <>
                 <div className="fixed inset-0 z-30" onClick={() => setMenuOpen(false)} />
-                <div className="absolute left-1/2 -translate-x-1/2 top-full mt-2 w-52 rounded-xl bg-zinc-900 border border-zinc-800 shadow-2xl py-1.5 z-40">
+                <div className="absolute left-1/2 -translate-x-1/2 top-full mt-2 w-60 rounded-xl bg-zinc-900 border border-zinc-800 shadow-2xl py-1.5 z-40">
                   <button
                     type="button"
-                    onClick={() => {
-                      setMenuOpen(false);
-                      presetInputRef.current?.click();
-                    }}
+                    onClick={() => void handleBulkPickFiles()}
                     className="w-full px-3.5 py-2.5 text-left text-xs text-zinc-200 flex items-center gap-2.5 active:bg-zinc-800"
                   >
-                    <Plus className="w-4 h-4 text-zinc-400 shrink-0" />
-                    <span>Importar Presets</span>
+                    <Plus className="w-4 h-4 text-amber-400 shrink-0" />
+                    <span>Importar Vários / Drive</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => void handleBulkPickFolder()}
+                    className="w-full px-3.5 py-2.5 text-left text-xs text-zinc-200 flex items-center gap-2.5 active:bg-zinc-800"
+                  >
+                    <FolderUp className="w-4 h-4 text-zinc-400 shrink-0" />
+                    <span>Importar Pasta Local</span>
                   </button>
 
                   {Capacitor.isNativePlatform() && (
@@ -673,15 +756,6 @@ export const App: React.FC = () => {
           onChange={handlePhotoSelect}
           className="hidden"
         />
-
-        <input
-          ref={presetInputRef}
-          type="file"
-          multiple
-          accept=".xmp,.lrtemplate,.cube,.acv"
-          onChange={handlePresetSelect}
-          className="hidden"
-        />
       </header>
 
       <main className="relative flex-1 min-h-0 flex flex-col p-2.5 bg-[#09090b] overflow-hidden">
@@ -702,8 +776,16 @@ export const App: React.FC = () => {
           </div>
         )}
 
-        {(notice || toastMessage) && (
+        {(notice || toastMessage || importProgress) && (
           <div className="pointer-events-none absolute top-3 inset-x-3 z-20 flex flex-col items-center gap-1.5 pr-28">
+            {importProgress && (
+              <div className="pointer-events-auto max-w-full flex items-center gap-2 px-3 py-1.5 rounded-full text-[11px] font-medium bg-zinc-900/95 border border-amber-500/40 text-amber-300 shadow-lg backdrop-blur-md">
+                <span>
+                  Importando {importProgress.current} de {importProgress.total} presets...
+                </span>
+              </div>
+            )}
+
             {notice && (
               <div
                 className={`pointer-events-auto max-w-full flex items-center gap-2 pl-3 pr-2 py-1.5 rounded-full text-[11px] font-medium border shadow-lg backdrop-blur-md ${
@@ -750,8 +832,13 @@ export const App: React.FC = () => {
             lutIntensity={lutIntensity}
             splitEnabled={splitEnabled}
             splitX={splitX}
+            focusTabActive={activeTab === 'foco'}
+            brushRadius={brushRadius}
+            brushErase={brushErase}
+            showFocusMaskOverlay={showMaskOverlay}
             onSplitXChange={setSplitX}
             onFocusChange={handleFocusChange}
+            onMaskChange={setCanUndoMask}
             onOpenPhoto={() => photoInputRef.current?.click()}
             onError={handleError}
           />
@@ -777,7 +864,7 @@ export const App: React.FC = () => {
 
       <footer className="h-[38dvh] shrink-0 flex flex-col bg-[#09090b] border-t border-zinc-900 pb-[env(safe-area-inset-bottom)] safe-bottom">
         <div className="shrink-0 px-3.5 pt-2 pb-1.5">
-          <div className="grid grid-cols-2 p-0.5 rounded-lg bg-zinc-900 border border-zinc-800/80">
+          <div className="grid grid-cols-3 p-0.5 rounded-lg bg-zinc-900 border border-zinc-800/80">
             <button
               type="button"
               onClick={() => setActiveTab('presets')}
@@ -801,6 +888,18 @@ export const App: React.FC = () => {
             >
               Ajustes
             </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('foco')}
+              className={`py-1.5 rounded-md text-xs font-medium transition-colors ${
+                activeTab === 'foco'
+                  ? 'bg-zinc-800 text-zinc-100 shadow-sm'
+                  : 'text-zinc-400 active:text-zinc-200'
+              }`}
+            >
+              Foco
+            </button>
           </div>
         </div>
 
@@ -809,11 +908,20 @@ export const App: React.FC = () => {
             <div className="h-full flex items-center gap-2.5 overflow-x-auto no-scrollbar px-3.5">
               <button
                 type="button"
-                onClick={() => presetInputRef.current?.click()}
-                className="w-[84px] h-[96px] shrink-0 rounded-xl border border-dashed border-zinc-800 bg-zinc-900/40 flex flex-col items-center justify-center gap-1.5 text-zinc-400 active:bg-zinc-900"
+                onClick={() => void handleBulkPickFiles()}
+                className="w-[84px] h-[96px] shrink-0 rounded-xl border border-dashed border-zinc-700 bg-zinc-900/50 flex flex-col items-center justify-center gap-1 text-zinc-300 active:bg-zinc-900 px-1 text-center"
               >
-                <Plus className="w-5 h-5 text-zinc-400" />
-                <span className="text-[11px] font-medium">Importar</span>
+                <Plus className="w-4 h-4 text-amber-400" />
+                <span className="text-[10px] font-medium leading-tight">Drive / Vários</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handleBulkPickFolder()}
+                className="w-[84px] h-[96px] shrink-0 rounded-xl border border-dashed border-zinc-800 bg-zinc-900/40 flex flex-col items-center justify-center gap-1 text-zinc-400 active:bg-zinc-900 px-1 text-center"
+              >
+                <FolderUp className="w-4 h-4 text-zinc-400" />
+                <span className="text-[10px] font-medium leading-tight">Pasta Local</span>
               </button>
 
               {BUILT_IN_PRESETS.map((preset) => {
@@ -892,6 +1000,23 @@ export const App: React.FC = () => {
                 );
               })}
             </div>
+          ) : activeTab === 'foco' ? (
+            <FocusPanel
+              editState={editState}
+              brushRadius={brushRadius}
+              brushErase={brushErase}
+              showMaskOverlay={showMaskOverlay}
+              canUndoMask={canUndoMask}
+              onChange={handleSliderChange}
+              onFocusModeChange={handleFocusModeChange}
+              onBokehTypeChange={handleBokehTypeChange}
+              onInvertMaskChange={handleInvertMaskChange}
+              onBrushRadiusChange={setBrushRadius}
+              onBrushEraseChange={setBrushErase}
+              onShowMaskOverlayChange={setShowMaskOverlay}
+              onUndoMask={() => canvasRef.current?.undoFocusMaskStroke()}
+              onClearMask={() => canvasRef.current?.clearFocusMask(0)}
+            />
           ) : (
             <AdjustmentSliders
               editState={editState}

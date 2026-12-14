@@ -164,7 +164,7 @@ function formatValue(val: number, min: number, decimals = 0, suffix = ''): strin
   return `${prefix}${fixed}${suffix}`;
 }
 
-interface SafeSliderProps {
+export interface SafeSliderProps {
   label: string;
   value: number;
   min: number;
@@ -179,7 +179,7 @@ interface SafeSliderProps {
   onReset: () => void;
 }
 
-const SafeSlider: React.FC<SafeSliderProps> = ({
+export const SafeSlider: React.FC<SafeSliderProps> = ({
   label,
   value,
   min,

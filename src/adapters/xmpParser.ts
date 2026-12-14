@@ -363,7 +363,39 @@ export function parseXmp(xmlContent: string): PresetParseResult {
   if (focusY !== undefined) changes.focusY = clamp(focusY, 0, 1);
 
   const focusRadius = readNumber('LuminaFocusRadius');
-  if (focusRadius !== undefined) changes.focusRadius = clamp(focusRadius, 0.1, 0.8);
+  if (focusRadius !== undefined) changes.focusRadius = clamp(focusRadius, 0.05, 0.85);
+
+  const rawFocusMode = scalarParams.get('LuminaFocusMode');
+  if (rawFocusMode === 'radial' || rawFocusMode === 'linear' || rawFocusMode === 'brush') {
+    changes.focusMode = rawFocusMode;
+    consumedKeys.add('LuminaFocusMode');
+  }
+
+  const rawBokehType = scalarParams.get('LuminaBokehType');
+  if (rawBokehType === 'gaussian' || rawBokehType === 'lens14' || rawBokehType === 'anamorphic') {
+    changes.bokehType = rawBokehType;
+    consumedKeys.add('LuminaBokehType');
+  }
+
+  const blurIntensity = readNumber('LuminaBlurIntensity');
+  if (blurIntensity !== undefined) changes.blurIntensity = clamp(blurIntensity, 0, 100);
+
+  const focusAngle = readNumber('LuminaFocusAngle');
+  if (focusAngle !== undefined) changes.focusAngle = clamp(focusAngle, -90, 90);
+
+  const focusTransition = readNumber('LuminaFocusTransition');
+  if (focusTransition !== undefined) changes.focusTransition = clamp(focusTransition, 5, 100);
+
+  const edgeMarginTolerance = readNumber('LuminaEdgeMarginTolerance');
+  if (edgeMarginTolerance !== undefined) {
+    changes.edgeMarginTolerance = clamp(edgeMarginTolerance, 0, 100);
+  }
+
+  const rawInvert = scalarParams.get('LuminaInvertFocusMask');
+  if (rawInvert === 'True' || rawInvert === 'False') {
+    changes.invertFocusMask = rawInvert === 'True';
+    consumedKeys.add('LuminaInvertFocusMask');
+  }
 
   const tiltShiftLinear = readNumber('LuminaTiltShiftLinear');
   if (tiltShiftLinear !== undefined) changes.tiltShiftLinear = clamp(tiltShiftLinear, 0, 100);

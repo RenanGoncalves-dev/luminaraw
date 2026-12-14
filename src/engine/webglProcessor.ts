@@ -12,6 +12,7 @@ export interface RenderOptions {
   splitEnabled?: boolean;
   splitX?: number;
   showSplitLine?: boolean;
+  showFocusMaskOverlay?: boolean;
 }
 
 export interface ExportImageOptions {
@@ -41,6 +42,7 @@ out vec4 outColor;
 uniform sampler2D u_imageTex;
 uniform sampler2D u_curveTex;
 uniform sampler3D u_lutTex;
+uniform sampler2D u_focusMaskTex;
 
 uniform vec2 u_resolution;
 uniform vec2 u_texelSize;
@@ -90,8 +92,16 @@ uniform float u_radialBlur;
 uniform float u_chromaticAberration;
 uniform float u_bloom;
 uniform float u_portraitBlur;
+uniform int u_focusMode;
+uniform int u_bokehType;
+uniform float u_blurIntensity;
 uniform vec2 u_focusPos;
 uniform float u_focusRadius;
+uniform float u_focusAngle;
+uniform float u_focusTransition;
+uniform float u_edgeMarginTolerance;
+uniform bool u_invertFocusMask;
+uniform bool u_showFocusMaskOverlay;
 uniform float u_tiltShiftLinear;
 uniform float u_cameraBlur;
 uniform float u_zoomBlur;
@@ -237,6 +247,22 @@ vec4 applySplitOverlay(vec4 baseOut) {
   return vec4(col, baseOut.a);
 }
 
+float computeRawSharpMask(vec2 uv, vec2 aspect) {
+  if (u_focusMode == 2) {
+    return texture(u_focusMaskTex, clamp(uv, 0.0, 1.0)).r;
+  }
+  float trans = max(u_focusTransition, 0.03);
+  if (u_focusMode == 1) {
+    float rad = u_focusAngle * (PI / 180.0);
+    vec2 d = (uv - u_focusPos) * aspect;
+    float perp = abs(-d.x * sin(rad) + d.y * cos(rad));
+    float bandHalf = max(u_focusRadius * 0.55, 0.03);
+    return 1.0 - smoothstep(bandHalf, bandHalf + trans * 0.75, perp);
+  }
+  float dist = distance(uv * aspect, u_focusPos * aspect);
+  return 1.0 - smoothstep(u_focusRadius, u_focusRadius + trans, dist);
+}
+
 void main() {
   vec4 src = texture(u_imageTex, v_uv);
   if (u_showOriginal || (u_splitEnabled && v_uv.x < u_splitX)) {
@@ -257,35 +283,76 @@ void main() {
   }
 
   vec2 aspect = vec2(u_resolution.x / max(u_resolution.y, 1.0), 1.0);
-  float focusDist = distance(v_uv * aspect, u_focusPos * aspect);
-  float portraitMask = smoothstep(u_focusRadius, u_focusRadius + 0.35, focusDist);
-  float linearMask = smoothstep(0.15, 0.45, abs(v_uv.y - u_focusPos.y));
+  float sharpMask = computeRawSharpMask(v_uv, aspect);
+
+  bool hasFocusStudio =
+    u_blurIntensity > 1e-4 ||
+    u_portraitBlur > 1e-4 ||
+    u_tiltShiftLinear > 1e-4 ||
+    u_showFocusMaskOverlay;
+
+  if (hasFocusStudio && u_edgeMarginTolerance > 1e-4) {
+    float sensitivity = mix(1.5, 32.0, u_edgeMarginTolerance);
+    vec2 edgeStep = u_texelSize * (4.0 * resScale);
+    float maskAccum = sharpMask;
+    float weightAccum = 1.0;
+
+    for (int i = 0; i < 8; i++) {
+      float ang = float(i) * (PI * 0.25);
+      vec2 nUv = clamp(v_uv + vec2(cos(ang), sin(ang)) * edgeStep, 0.0, 1.0);
+      vec3 nRgb = texture(u_imageTex, nUv).rgb;
+      float colorDiff = length(nRgb - baseRgb);
+      float w = exp(-(colorDiff * colorDiff) * sensitivity);
+      maskAccum += computeRawSharpMask(nUv, aspect) * w;
+      weightAccum += w;
+    }
+
+    sharpMask = clamp(maskAccum / weightAccum, 0.0, 1.0);
+  }
+
+  float finalBlurMask = 1.0 - sharpMask;
+  if (u_invertFocusMask) {
+    finalBlurMask = 1.0 - finalBlurMask;
+  }
+
+  float legacyFocusBlur =
+    max(u_portraitBlur, 0.0) * (1.0 - smoothstep(u_focusRadius + 0.35, u_focusRadius, distance(v_uv * aspect, u_focusPos * aspect))) +
+    max(u_tiltShiftLinear, 0.0) * smoothstep(0.15, 0.45, abs(v_uv.y - u_focusPos.y));
+
   float radialMask = smoothstep(0.25, 0.85, centerDist);
+  float studioBlur = max(u_blurIntensity, 0.0) * finalBlurMask;
+  float totalFocusBlur = clamp(studioBlur + legacyFocusBlur + max(u_blur, 0.0) + max(u_radialBlur, 0.0) * radialMask, 0.0, 1.5);
 
-  float blurStrength =
-    max(u_blur, 0.0) +
-    max(u_radialBlur, 0.0) * radialMask +
-    max(u_portraitBlur, 0.0) * portraitMask +
-    max(u_tiltShiftLinear, 0.0) * linearMask;
-
-  if (blurStrength > 1e-4) {
-    vec2 blurRadius = u_texelSize * (blurStrength * 24.0 * resScale);
+  if (totalFocusBlur > 1e-4) {
+    vec2 baseRadius = u_texelSize * (totalFocusBlur * 32.0 * resScale);
+    vec2 shapeScale = u_bokehType == 2 ? vec2(0.55, 1.45) : vec2(1.0, 1.0);
     vec3 blurSum = baseRgb;
     float weightSum = 1.0;
 
-    for (int i = 0; i < 16; i++) {
+    for (int i = 0; i < 24; i++) {
       float fi = float(i);
-      float r = sqrt((fi + 0.5) / 16.0);
+      float r = sqrt((fi + 0.5) / 24.0);
       float theta = fi * GOLDEN_ANGLE;
-      vec2 offset = vec2(cos(theta), sin(theta)) * r * blurRadius;
+      vec2 offset = vec2(cos(theta), sin(theta)) * r * baseRadius * shapeScale;
       vec3 tap = texture(u_imageTex, clamp(v_uv + offset, 0.0, 1.0)).rgb;
-      float w = exp(-2.0 * r * r);
+
+      float w;
+      if (u_bokehType == 1) {
+        float luma = dot(tap, LUMA);
+        w = exp(-1.4 * r * r) * (1.0 + 5.0 * pow(luma, 3.0));
+      } else if (u_bokehType == 2) {
+        float luma = dot(tap, LUMA);
+        w = exp(-1.5 * r * r) * (1.0 + 3.0 * pow(luma, 3.0));
+      } else {
+        w = exp(-2.0 * r * r);
+      }
+
       blurSum += tap * w;
       weightSum += w;
     }
 
     vec3 blurred = blurSum / weightSum;
-    baseRgb = mix(baseRgb, blurred, clamp(blurStrength * 2.5, 0.0, 1.0));
+    baseRgb = mix(baseRgb, blurred, clamp(totalFocusBlur * 2.5, 0.0, 1.0));
   }
 
   if (u_cameraBlur > 1e-4) {
@@ -311,10 +378,10 @@ void main() {
   if (u_zoomBlur > 1e-4) {
     vec3 zoomSum = baseRgb;
     float zoomWeight = 1.0;
-    vec2 zoomDir = centerOffset * (u_zoomBlur * 0.22);
+    vec2 zoomDir = centerOffset * (u_zoomBlur * 0.18);
 
-    for (int i = 1; i <= 15; i++) {
-      float t = float(i) / 15.0;
+    for (int i = 1; i <= 19; i++) {
+      float t = float(i) / 19.0;
       float w = 1.0 - t * 0.65;
       vec2 sampleUv = clamp(v_uv - zoomDir * t, 0.0, 1.0);
       zoomSum += texture(u_imageTex, sampleUv).rgb * w;
@@ -326,10 +393,10 @@ void main() {
 
   if (u_spinBlur > 1e-4) {
     vec3 spinSum = vec3(0.0);
-    float maxArc = u_spinBlur * 0.24;
+    float maxArc = u_spinBlur * 0.25;
 
-    for (int i = 0; i < 12; i++) {
-      float t = (float(i) / 11.0) - 0.5;
+    for (int i = 0; i < 16; i++) {
+      float t = (float(i) / 15.0) - 0.5;
       float ang = t * maxArc;
       float cs = cos(ang);
       float sn = sin(ang);
@@ -340,24 +407,48 @@ void main() {
       spinSum += texture(u_imageTex, clamp(vec2(0.5) + rotated, 0.0, 1.0)).rgb;
     }
 
-    baseRgb = mix(baseRgb, spinSum / 12.0, clamp(u_spinBlur * 1.6, 0.0, 1.0));
+    baseRgb = mix(baseRgb, spinSum / 16.0, clamp(u_spinBlur * 1.6, 0.0, 1.0));
   }
 
   if (u_motionBlur > 1e-4) {
     float rad = u_motionAngle * (PI / 180.0);
-    vec2 motionVec = vec2(cos(rad), sin(rad)) * u_texelSize * (u_motionBlur * 40.0 * resScale);
+    vec2 motionVec = vec2(cos(rad), sin(rad)) * u_texelSize * (u_motionBlur * 32.0 * resScale);
     vec3 motionSum = vec3(0.0);
 
-    for (int i = 0; i < 12; i++) {
-      float t = (float(i) / 11.0) - 0.5;
+    for (int i = 0; i < 16; i++) {
+      float t = (float(i) / 15.0) - 0.5;
       motionSum += texture(u_imageTex, clamp(v_uv + motionVec * t, 0.0, 1.0)).rgb;
     }
 
-    baseRgb = mix(baseRgb, motionSum / 12.0, clamp(u_motionBlur * 1.5, 0.0, 1.0));
+    baseRgb = mix(baseRgb, motionSum / 16.0, clamp(u_motionBlur * 1.5, 0.0, 1.0));
   }
 
   if (u_cameraShake > 1e-4) {
-    vec2 shakeScale = u_texelSize * (u_cameraShake * 28.0 * resScale);
+    vec2 shakeScale = u_texelSize * (u_cameraShake * 22.0 * resScale);
+    vec3 shakeSum = baseRgb;
+    float shakeWeight = 1.0;
+
+    for (int i = 1; i <= 15; i++) {
+      float phase = float(i) / 15.0;
+      vec2 traj = vec2(
+        sin(phase * 2.0 * PI) * 0.85 + cos(phase * PI) * 0.25,
+        cos(phase * 4.0 * PI) * 0.55 + sin(phase * PI) * 0.35
+      ) * shakeScale;
+      float w = 1.0 - phase * 0.35;
+      vec2 uvCenter = clamp(v_uv + traj, 0.0, 1.0);
+      vec2 uvR = clamp(v_uv + traj * 1.35, 0.0, 1.0);
+      vec2 uvB = clamp(v_uv + traj * 0.65, 0.0, 1.0);
+      vec3 tap = vec3(
+        texture(u_imageTex, uvR).r,
+        texture(u_imageTex, uvCenter).g,
+        texture(u_imageTex, uvB).b
+      );
+      shakeSum += tap * w;
+      shakeWeight += w;
+    }
+
+    baseRgb = shakeSum / shakeWeight;
+  }
     vec3 shakeSum = baseRgb;
     float shakeWeight = 1.0;
 
@@ -685,6 +776,11 @@ void main() {
     color = clamp(color + noise * (u_grain * 0.14 * grainMask), 0.0, 1.0);
   }
 
+  if (u_showFocusMaskOverlay) {
+    vec3 overlayColor = u_invertFocusMask ? vec3(0.22, 0.55, 0.98) : vec3(0.95, 0.25, 0.25);
+    color = mix(color, overlayColor, finalBlurMask * 0.42);
+  }
+
   outColor = applySplitOverlay(vec4(color, src.a));
 }
 `;
@@ -693,6 +789,7 @@ interface UniformLocations {
   u_imageTex: WebGLUniformLocation | null;
   u_curveTex: WebGLUniformLocation | null;
   u_lutTex: WebGLUniformLocation | null;
+  u_focusMaskTex: WebGLUniformLocation | null;
   u_resolution: WebGLUniformLocation | null;
   u_texelSize: WebGLUniformLocation | null;
   u_showOriginal: WebGLUniformLocation | null;
@@ -736,8 +833,16 @@ interface UniformLocations {
   u_chromaticAberration: WebGLUniformLocation | null;
   u_bloom: WebGLUniformLocation | null;
   u_portraitBlur: WebGLUniformLocation | null;
+  u_focusMode: WebGLUniformLocation | null;
+  u_bokehType: WebGLUniformLocation | null;
+  u_blurIntensity: WebGLUniformLocation | null;
   u_focusPos: WebGLUniformLocation | null;
   u_focusRadius: WebGLUniformLocation | null;
+  u_focusAngle: WebGLUniformLocation | null;
+  u_focusTransition: WebGLUniformLocation | null;
+  u_edgeMarginTolerance: WebGLUniformLocation | null;
+  u_invertFocusMask: WebGLUniformLocation | null;
+  u_showFocusMaskOverlay: WebGLUniformLocation | null;
   u_tiltShiftLinear: WebGLUniformLocation | null;
   u_cameraBlur: WebGLUniformLocation | null;
   u_zoomBlur: WebGLUniformLocation | null;
@@ -793,6 +898,11 @@ export class WebGLProcessor {
   private curveTexture: WebGLTexture | null = null;
   private lutTexture: WebGLTexture | null = null;
   private dummyLutTexture: WebGLTexture | null = null;
+  private focusMaskTexture: WebGLTexture | null = null;
+  private focusMaskWidth = 0;
+  private focusMaskHeight = 0;
+  private focusMaskData: Uint8Array = new Uint8Array(0);
+  private focusMaskUndoStack: Uint8Array[] = [];
   private uniforms!: UniformLocations;
 
   private currentState: EditState = createDefaultEditState();
@@ -801,6 +911,7 @@ export class WebGLProcessor {
   private splitEnabled = false;
   private splitX = 0.5;
   private showSplitLine = true;
+  private showFocusMaskOverlay = false;
 
   private imageWidth = 0;
   private imageHeight = 0;
@@ -904,6 +1015,7 @@ export class WebGLProcessor {
       u_imageTex: gl.getUniformLocation(program, 'u_imageTex'),
       u_curveTex: gl.getUniformLocation(program, 'u_curveTex'),
       u_lutTex: gl.getUniformLocation(program, 'u_lutTex'),
+      u_focusMaskTex: gl.getUniformLocation(program, 'u_focusMaskTex'),
       u_resolution: gl.getUniformLocation(program, 'u_resolution'),
       u_texelSize: gl.getUniformLocation(program, 'u_texelSize'),
       u_showOriginal: gl.getUniformLocation(program, 'u_showOriginal'),
@@ -950,8 +1062,16 @@ export class WebGLProcessor {
       u_chromaticAberration: gl.getUniformLocation(program, 'u_chromaticAberration'),
       u_bloom: gl.getUniformLocation(program, 'u_bloom'),
       u_portraitBlur: gl.getUniformLocation(program, 'u_portraitBlur'),
+      u_focusMode: gl.getUniformLocation(program, 'u_focusMode'),
+      u_bokehType: gl.getUniformLocation(program, 'u_bokehType'),
+      u_blurIntensity: gl.getUniformLocation(program, 'u_blurIntensity'),
       u_focusPos: gl.getUniformLocation(program, 'u_focusPos'),
       u_focusRadius: gl.getUniformLocation(program, 'u_focusRadius'),
+      u_focusAngle: gl.getUniformLocation(program, 'u_focusAngle'),
+      u_focusTransition: gl.getUniformLocation(program, 'u_focusTransition'),
+      u_edgeMarginTolerance: gl.getUniformLocation(program, 'u_edgeMarginTolerance'),
+      u_invertFocusMask: gl.getUniformLocation(program, 'u_invertFocusMask'),
+      u_showFocusMaskOverlay: gl.getUniformLocation(program, 'u_showFocusMaskOverlay'),
       u_tiltShiftLinear: gl.getUniformLocation(program, 'u_tiltShiftLinear'),
       u_cameraBlur: gl.getUniformLocation(program, 'u_cameraBlur'),
       u_zoomBlur: gl.getUniformLocation(program, 'u_zoomBlur'),
@@ -1151,10 +1271,151 @@ export class WebGLProcessor {
     this.imageLoaded = true;
     this.previewMaxDimension = previewMaxDimension;
 
+    this.initFocusMaskTexture(targetWidth, targetHeight);
+
     if (!this.exporting) {
       this.applyPreviewDimensions();
       this.render();
     }
+  }
+
+  private initFocusMaskTexture(imgWidth: number, imgHeight: number): void {
+    const { gl } = this;
+    const maxDim = 512;
+    const scale = Math.min(1, maxDim / Math.max(imgWidth, imgHeight));
+    const mw = Math.max(16, Math.round(imgWidth * scale));
+    const mh = Math.max(16, Math.round(imgHeight * scale));
+
+    this.focusMaskWidth = mw;
+    this.focusMaskHeight = mh;
+    this.focusMaskData = new Uint8Array(mw * mh);
+    this.focusMaskUndoStack = [];
+
+    if (!this.focusMaskTexture) {
+      this.focusMaskTexture = gl.createTexture();
+    }
+    if (!this.focusMaskTexture) return;
+
+    gl.bindTexture(gl.TEXTURE_2D, this.focusMaskTexture);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texImage2D(
+      gl.TEXTURE_2D,
+      0,
+      gl.R8,
+      mw,
+      mh,
+      0,
+      gl.RED,
+      gl.UNSIGNED_BYTE,
+      this.focusMaskData,
+    );
+    gl.bindTexture(gl.TEXTURE_2D, null);
+  }
+
+  private uploadFocusMask(): void {
+    if (!this.focusMaskTexture || this.focusMaskWidth <= 0 || this.focusMaskHeight <= 0) return;
+    const { gl } = this;
+    gl.bindTexture(gl.TEXTURE_2D, this.focusMaskTexture);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.texSubImage2D(
+      gl.TEXTURE_2D,
+      0,
+      0,
+      0,
+      this.focusMaskWidth,
+      this.focusMaskHeight,
+      gl.RED,
+      gl.UNSIGNED_BYTE,
+      this.focusMaskData,
+    );
+    gl.bindTexture(gl.TEXTURE_2D, null);
+  }
+
+  public paintFocusMask(
+    x: number,
+    y: number,
+    brushRadius = 0.08,
+    hardness = 0.6,
+    eraseMode = false,
+    beginStroke = false,
+  ): void {
+    if (this.disposed || !this.imageLoaded || this.focusMaskWidth <= 0) return;
+
+    if (beginStroke) {
+      this.focusMaskUndoStack.push(new Uint8Array(this.focusMaskData));
+      if (this.focusMaskUndoStack.length > 20) {
+        this.focusMaskUndoStack.shift();
+      }
+    }
+
+    const mw = this.focusMaskWidth;
+    const mh = this.focusMaskHeight;
+    const cx = Math.min(1, Math.max(0, x)) * (mw - 1);
+    const cy = Math.min(1, Math.max(0, y)) * (mh - 1);
+    const rPx = Math.max(2, brushRadius * Math.max(mw, mh));
+    const hard = Math.min(0.98, Math.max(0.05, hardness));
+    const targetByte = eraseMode ? 0 : 255;
+
+    const minX = Math.max(0, Math.floor(cx - rPx));
+    const maxX = Math.min(mw - 1, Math.ceil(cx + rPx));
+    const minY = Math.max(0, Math.floor(cy - rPx));
+    const maxY = Math.min(mh - 1, Math.ceil(cy + rPx));
+
+    for (let py = minY; py <= maxY; py++) {
+      const dy = py - cy;
+      const rowOffset = py * mw;
+      for (let px = minX; px <= maxX; px++) {
+        const dx = px - cx;
+        const dist = Math.hypot(dx, dy) / rPx;
+        if (dist >= 1) continue;
+
+        const alpha = dist <= hard ? 1 : 1 - (dist - hard) / (1 - hard);
+        const smoothAlpha = alpha * alpha * (3 - 2 * alpha);
+        const idx = rowOffset + px;
+        const prev = this.focusMaskData[idx];
+        this.focusMaskData[idx] = Math.round(prev + (targetByte - prev) * smoothAlpha);
+      }
+    }
+
+    this.uploadFocusMask();
+    if (!this.exporting) {
+      this.drawFrame();
+    }
+  }
+
+  public clearFocusMask(fillValue = 0): void {
+    if (this.disposed || this.focusMaskData.length === 0) return;
+    this.focusMaskUndoStack.push(new Uint8Array(this.focusMaskData));
+    if (this.focusMaskUndoStack.length > 20) {
+      this.focusMaskUndoStack.shift();
+    }
+    const byteVal = Math.round(Math.min(1, Math.max(0, fillValue)) * 255);
+    this.focusMaskData.fill(byteVal);
+    this.uploadFocusMask();
+    if (!this.exporting && this.imageLoaded) {
+      this.drawFrame();
+    }
+  }
+
+  public undoFocusMaskStroke(): boolean {
+    if (this.disposed || this.focusMaskUndoStack.length === 0) return false;
+    const prev = this.focusMaskUndoStack.pop();
+    if (!prev) return false;
+    this.focusMaskData.set(prev);
+    this.uploadFocusMask();
+    if (!this.exporting && this.imageLoaded) {
+      this.drawFrame();
+    }
+    return true;
+  }
+
+  public canUndoFocusMask(): boolean {
+    return this.focusMaskUndoStack.length > 0;
   }
 
   public resizePreview(maxDimension = this.previewMaxDimension): void {
@@ -1348,6 +1609,9 @@ export class WebGLProcessor {
     if (options?.showSplitLine !== undefined) {
       this.showSplitLine = options.showSplitLine;
     }
+    if (options?.showFocusMaskOverlay !== undefined) {
+      this.showFocusMaskOverlay = options.showFocusMaskOverlay;
+    }
 
     if (this.exporting || !this.imageLoaded || !this.program || !this.imageTexture) return;
 
@@ -1380,6 +1644,10 @@ export class WebGLProcessor {
     gl.activeTexture(gl.TEXTURE2);
     gl.bindTexture(gl.TEXTURE_3D, hasLut ? this.lutTexture : this.dummyLutTexture);
     gl.uniform1i(u.u_lutTex, 2);
+
+    gl.activeTexture(gl.TEXTURE3);
+    gl.bindTexture(gl.TEXTURE_2D, this.focusMaskTexture);
+    gl.uniform1i(u.u_focusMaskTex, 3);
 
     gl.uniform2f(u.u_resolution, width, height);
     gl.uniform2f(u.u_texelSize, 1 / width, 1 / height);
@@ -1443,8 +1711,22 @@ export class WebGLProcessor {
     gl.uniform1f(u.u_chromaticAberration, s.chromaticAberration / 100);
     gl.uniform1f(u.u_bloom, s.bloom / 100);
     gl.uniform1f(u.u_portraitBlur, s.portraitBlur / 100);
+    gl.uniform1i(
+      u.u_focusMode,
+      s.focusMode === 'brush' ? 2 : s.focusMode === 'linear' ? 1 : 0,
+    );
+    gl.uniform1i(
+      u.u_bokehType,
+      s.bokehType === 'anamorphic' ? 2 : s.bokehType === 'lens14' ? 1 : 0,
+    );
+    gl.uniform1f(u.u_blurIntensity, s.blurIntensity / 100);
     gl.uniform2f(u.u_focusPos, s.focusX, s.focusY);
     gl.uniform1f(u.u_focusRadius, s.focusRadius);
+    gl.uniform1f(u.u_focusAngle, s.focusAngle);
+    gl.uniform1f(u.u_focusTransition, (s.focusTransition / 100) * 0.65);
+    gl.uniform1f(u.u_edgeMarginTolerance, s.edgeMarginTolerance / 100);
+    gl.uniform1i(u.u_invertFocusMask, s.invertFocusMask ? 1 : 0);
+    gl.uniform1i(u.u_showFocusMaskOverlay, this.showFocusMaskOverlay ? 1 : 0);
     gl.uniform1f(u.u_tiltShiftLinear, s.tiltShiftLinear / 100);
     gl.uniform1f(u.u_cameraBlur, s.cameraBlur / 100);
     gl.uniform1f(u.u_zoomBlur, s.zoomBlur / 100);
@@ -1489,10 +1771,12 @@ export class WebGLProcessor {
     const prevSplitEnabled = this.splitEnabled;
     const prevSplitX = this.splitX;
     const prevShowSplitLine = this.showSplitLine;
+    const prevShowFocusOverlay = this.showFocusMaskOverlay;
 
     this.canvas.width = this.imageWidth;
     this.canvas.height = this.imageHeight;
     this._showOriginal = false;
+    this.showFocusMaskOverlay = false;
 
     const useSplit = Boolean(exportOptions?.splitEnabled);
     this.splitEnabled = useSplit;
@@ -1580,6 +1864,7 @@ export class WebGLProcessor {
       this.splitEnabled = prevSplitEnabled;
       this.splitX = prevSplitX;
       this.showSplitLine = prevShowSplitLine;
+      this.showFocusMaskOverlay = prevShowFocusOverlay;
       if (!this.disposed && this.imageLoaded) {
         this.applyPreviewDimensions();
         this.syncCurveTexture(this.currentState);
@@ -1601,7 +1886,7 @@ export class WebGLProcessor {
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.bindRenderbuffer(gl.RENDERBUFFER, null);
 
-    for (let unit = 0; unit < 3; unit++) {
+    for (let unit = 0; unit < 4; unit++) {
       gl.activeTexture(gl.TEXTURE0 + unit);
       gl.bindTexture(gl.TEXTURE_2D, null);
       gl.bindTexture(gl.TEXTURE_3D, null);
@@ -1623,6 +1908,12 @@ export class WebGLProcessor {
       gl.deleteTexture(this.dummyLutTexture);
       this.dummyLutTexture = null;
     }
+    if (this.focusMaskTexture) {
+      gl.deleteTexture(this.focusMaskTexture);
+      this.focusMaskTexture = null;
+    }
+    this.focusMaskData = new Uint8Array(0);
+    this.focusMaskUndoStack = [];
     if (this.vbo) {
       gl.deleteBuffer(this.vbo);
       this.vbo = null;

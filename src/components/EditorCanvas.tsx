@@ -16,6 +16,9 @@ export interface EditorCanvasHandle {
     options?: ExportImageOptions,
   ) => Promise<Blob>;
   resetViewport: () => void;
+  clearFocusMask: (fillValue?: number) => void;
+  undoFocusMaskStroke: () => boolean;
+  canUndoFocusMask: () => boolean;
 }
 
 export interface EditorCanvasProps {
@@ -24,14 +27,19 @@ export interface EditorCanvasProps {
   lutIntensity: number;
   splitEnabled?: boolean;
   splitX?: number;
+  focusTabActive?: boolean;
+  brushRadius?: number;
+  brushErase?: boolean;
+  showFocusMaskOverlay?: boolean;
   onSplitXChange?: (nextX: number) => void;
   onFocusChange?: (focusX: number, focusY: number) => void;
+  onMaskChange?: (canUndo: boolean) => void;
   onOpenPhoto?: () => void;
   onError?: (message: string) => void;
 }
 
 interface GestureState {
-  mode: 'none' | 'single' | 'pinch' | 'split';
+  mode: 'none' | 'single' | 'pinch' | 'split' | 'brush' | 'focus';
   startX: number;
   startY: number;
   originPanX: number;
@@ -66,8 +74,13 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
       lutIntensity,
       splitEnabled = false,
       splitX = 0.5,
+      focusTabActive = false,
+      brushRadius = 0.08,
+      brushErase = false,
+      showFocusMaskOverlay = false,
       onSplitXChange,
       onFocusChange,
+      onMaskChange,
       onOpenPhoto,
       onError,
     },
@@ -85,6 +98,8 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
     const [pan, setPan] = useState({ x: 0, y: 0 });
     const [showOriginal, setShowOriginal] = useState(false);
     const [focusVisible, setFocusVisible] = useState(false);
+    const [brushCursor, setBrushCursor] = useState<{ x: number; y: number } | null>(null);
+    const [canvasDims, setCanvasDims] = useState({ width: 0, height: 0 });
 
     const viewRef = useRef({ scale: 1, x: 0, y: 0 });
     viewRef.current = { scale, x: pan.x, y: pan.y };
@@ -159,8 +174,18 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
           return processorRef.current.exportImage(mimeType, quality, exportOptions);
         },
         resetViewport,
+        clearFocusMask: (fillValue = 0) => {
+          processorRef.current?.clearFocusMask(fillValue);
+          onMaskChange?.(processorRef.current?.canUndoFocusMask() ?? false);
+        },
+        undoFocusMaskStroke: () => {
+          const undone = processorRef.current?.undoFocusMaskStroke() ?? false;
+          onMaskChange?.(processorRef.current?.canUndoFocusMask() ?? false);
+          return undone;
+        },
+        canUndoFocusMask: () => processorRef.current?.canUndoFocusMask() ?? false,
       }),
-      [resetViewport],
+      [onMaskChange, resetViewport],
     );
 
     useEffect(() => {
@@ -194,6 +219,10 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
         const maxSide = Math.max(rect.width, rect.height, window.innerWidth, window.innerHeight);
         processor.resizePreview(Math.max(1280, Math.round(maxSide * dpr)));
         setPan((prev) => clampPan(prev.x, prev.y, viewRef.current.scale));
+        if (canvasRef.current) {
+          const cRect = canvasRef.current.getBoundingClientRect();
+          setCanvasDims({ width: cRect.width, height: cRect.height });
+        }
       });
 
       observer.observe(container);
@@ -211,11 +240,18 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
         processor.setImage(image, previewLimit);
         resetViewport();
         toggleOriginal(false);
+        onMaskChange?.(false);
+        window.requestAnimationFrame(() => {
+          if (canvasRef.current) {
+            const cRect = canvasRef.current.getBoundingClientRect();
+            setCanvasDims({ width: cRect.width, height: cRect.height });
+          }
+        });
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Falha ao carregar imagem na GPU.';
         onErrorRef.current?.(msg);
       }
-    }, [image, resetViewport, toggleOriginal]);
+    }, [image, onMaskChange, resetViewport, toggleOriginal]);
 
     useEffect(() => {
       const processor = processorRef.current;
@@ -227,15 +263,30 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
           splitEnabled,
           splitX,
           showSplitLine: splitEnabled,
+          showFocusMaskOverlay: focusTabActive && showFocusMaskOverlay,
         });
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Falha ao renderizar ajustes.';
         onErrorRef.current?.(msg);
       }
-    }, [editState, image, lutIntensity, showOriginal, splitEnabled, splitX]);
+    }, [
+      editState,
+      focusTabActive,
+      image,
+      lutIntensity,
+      showFocusMaskOverlay,
+      showOriginal,
+      splitEnabled,
+      splitX,
+    ]);
 
+    const isBrushMode = focusTabActive && editState.focusMode === 'brush' && !splitEnabled;
     const isSelectiveFocusActive =
-      editState.portraitBlur > 0.5 || editState.tiltShiftLinear > 0.5;
+      !isBrushMode &&
+      (focusTabActive ||
+        editState.blurIntensity > 0.5 ||
+        editState.portraitBlur > 0.5 ||
+        editState.tiltShiftLinear > 0.5);
 
     const getCanvasNormalizedCoords = (clientX: number, clientY: number) => {
       const canvas = canvasRef.current;
@@ -261,14 +312,32 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
       if (!onSplitXChange || !canvasRef.current) return;
       const rect = canvasRef.current.getBoundingClientRect();
       if (rect.width <= 0) return;
-      const next = clamp((clientX - rect.left) / rect.width, 0.1, 0.9);
-      onSplitXChange(next);
+      onSplitXChange(clamp((clientX - rect.left) / rect.width, 0.1, 0.9));
+    };
+
+    const applyBrushAt = (clientX: number, clientY: number, beginStroke: boolean) => {
+      const coords = getCanvasNormalizedCoords(clientX, clientY);
+      if (!coords || !processorRef.current) return;
+      setCanvasDims({ width: coords.rect.width, height: coords.rect.height });
+      setBrushCursor({ x: coords.x, y: coords.y });
+      processorRef.current.paintFocusMask(
+        coords.x,
+        coords.y,
+        brushRadius,
+        0.55,
+        brushErase,
+        beginStroke,
+      );
+      if (beginStroke) {
+        onMaskChange?.(processorRef.current.canUndoFocusMask());
+      }
     };
 
     const tryUpdateFocusPoint = (clientX: number, clientY: number) => {
       if (!isSelectiveFocusActive || !onFocusChange) return;
       const coords = getCanvasNormalizedCoords(clientX, clientY);
       if (!coords) return;
+      setCanvasDims({ width: coords.rect.width, height: coords.rect.height });
       onFocusChange(coords.x, coords.y);
       revealFocusRing();
     };
@@ -289,6 +358,7 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
       if (e.touches.length === 2) {
         clearHoldTimer();
         toggleOriginal(false);
+        setBrushCursor(null);
 
         const t1 = e.touches[0];
         const t2 = e.touches[1];
@@ -314,6 +384,7 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
 
       if (e.touches.length === 1) {
         const t = e.touches[0];
+
         if (splitEnabled && isNearSplitHandle(t.clientX)) {
           clearHoldTimer();
           gestureRef.current = {
@@ -330,6 +401,44 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
             heldOriginal: false,
           };
           updateSplitFromClientX(t.clientX);
+          return;
+        }
+
+        if (isBrushMode) {
+          clearHoldTimer();
+          gestureRef.current = {
+            mode: 'brush',
+            startX: t.clientX,
+            startY: t.clientY,
+            originPanX: viewRef.current.x,
+            originPanY: viewRef.current.y,
+            startDist: 1,
+            startScale: viewRef.current.scale,
+            midX: 0,
+            midY: 0,
+            moved: true,
+            heldOriginal: false,
+          };
+          applyBrushAt(t.clientX, t.clientY, true);
+          return;
+        }
+
+        if (focusTabActive && viewRef.current.scale <= 1.01 && !splitEnabled) {
+          clearHoldTimer();
+          gestureRef.current = {
+            mode: 'focus',
+            startX: t.clientX,
+            startY: t.clientY,
+            originPanX: viewRef.current.x,
+            originPanY: viewRef.current.y,
+            startDist: 1,
+            startScale: viewRef.current.scale,
+            midX: 0,
+            midY: 0,
+            moved: false,
+            heldOriginal: false,
+          };
+          tryUpdateFocusPoint(t.clientX, t.clientY);
           return;
         }
 
@@ -359,6 +468,17 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
       if (e.touches.length === 1 && g.mode === 'split') {
         g.moved = true;
         updateSplitFromClientX(e.touches[0].clientX);
+        return;
+      }
+
+      if (e.touches.length === 1 && g.mode === 'brush') {
+        applyBrushAt(e.touches[0].clientX, e.touches[0].clientY, false);
+        return;
+      }
+
+      if (e.touches.length === 1 && g.mode === 'focus') {
+        g.moved = true;
+        tryUpdateFocusPoint(e.touches[0].clientX, e.touches[0].clientY);
         return;
       }
 
@@ -407,6 +527,7 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
     const handleTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
       clearHoldTimer();
       toggleOriginal(false);
+      setBrushCursor(null);
 
       const g = gestureRef.current;
       if (e.touches.length === 0 && g.mode === 'single' && !g.moved && !g.heldOriginal) {
@@ -455,6 +576,44 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
         return;
       }
 
+      if (isBrushMode) {
+        clearHoldTimer();
+        gestureRef.current = {
+          mode: 'brush',
+          startX: e.clientX,
+          startY: e.clientY,
+          originPanX: viewRef.current.x,
+          originPanY: viewRef.current.y,
+          startDist: 1,
+          startScale: viewRef.current.scale,
+          midX: 0,
+          midY: 0,
+          moved: true,
+          heldOriginal: false,
+        };
+        applyBrushAt(e.clientX, e.clientY, true);
+        return;
+      }
+
+      if (focusTabActive && viewRef.current.scale <= 1.01 && !splitEnabled) {
+        clearHoldTimer();
+        gestureRef.current = {
+          mode: 'focus',
+          startX: e.clientX,
+          startY: e.clientY,
+          originPanX: viewRef.current.x,
+          originPanY: viewRef.current.y,
+          startDist: 1,
+          startScale: viewRef.current.scale,
+          midX: 0,
+          midY: 0,
+          moved: false,
+          heldOriginal: false,
+        };
+        tryUpdateFocusPoint(e.clientX, e.clientY);
+        return;
+      }
+
       gestureRef.current = {
         mode: 'single',
         startX: e.clientX,
@@ -483,6 +642,17 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
         return;
       }
 
+      if (g.mode === 'brush') {
+        applyBrushAt(e.clientX, e.clientY, false);
+        return;
+      }
+
+      if (g.mode === 'focus') {
+        g.moved = true;
+        tryUpdateFocusPoint(e.clientX, e.clientY);
+        return;
+      }
+
       if (g.mode !== 'single') return;
       const dx = e.clientX - g.startX;
       const dy = e.clientY - g.startY;
@@ -500,6 +670,7 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
 
     const handleMouseUpOrLeave = (e: React.MouseEvent<HTMLDivElement>) => {
       const g = gestureRef.current;
+      setBrushCursor(null);
       if (g.mode === 'none') return;
       clearHoldTimer();
       toggleOriginal(false);
@@ -522,6 +693,12 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
       setScale(nextScale);
       setPan(clampPan(viewRef.current.x, viewRef.current.y, nextScale));
     };
+
+    const maxCanvasSide = Math.max(canvasDims.width, canvasDims.height, 200);
+    const innerRingPx = Math.max(24, Math.round(editState.focusRadius * maxCanvasSide * 0.85));
+    const outerRingPx =
+      innerRingPx + Math.max(16, Math.round((editState.focusTransition / 100) * maxCanvasSide * 0.45));
+    const brushDiameterPx = Math.max(18, Math.round(brushRadius * 2 * maxCanvasSide));
 
     return (
       <div
@@ -577,17 +754,60 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
             )}
 
             {image && isSelectiveFocusActive && focusVisible && (
+              editState.focusMode === 'linear' ? (
+                <div
+                  className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 w-[160%] flex flex-col items-center justify-between"
+                  style={{
+                    left: `${editState.focusX * 100}%`,
+                    top: `${editState.focusY * 100}%`,
+                    height: `${innerRingPx}px`,
+                    transform: `translate(-50%, -50%) rotate(${editState.focusAngle}deg)`,
+                  }}
+                >
+                  <div className="w-full h-[1.5px] bg-amber-400/80 shadow-[0_0_6px_rgba(251,191,36,0.5)]" />
+                  <div className="w-2 h-2 rounded-full bg-amber-400" />
+                  <div className="w-full h-[1.5px] bg-amber-400/80 shadow-[0_0_6px_rgba(251,191,36,0.5)]" />
+                </div>
+              ) : (
+                <>
+                  <div
+                    className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 rounded-full border border-dashed border-white/45"
+                    style={{
+                      left: `${editState.focusX * 100}%`,
+                      top: `${editState.focusY * 100}%`,
+                      width: `${outerRingPx}px`,
+                      height: `${outerRingPx}px`,
+                    }}
+                  />
+                  <div
+                    className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-amber-400/90 shadow-[0_0_12px_rgba(251,191,36,0.45)]"
+                    style={{
+                      left: `${editState.focusX * 100}%`,
+                      top: `${editState.focusY * 100}%`,
+                      width: `${innerRingPx}px`,
+                      height: `${innerRingPx}px`,
+                    }}
+                  >
+                    <div className="absolute left-1/2 top-1/2 w-1.5 h-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-amber-400" />
+                  </div>
+                </>
+              )
+            )}
+
+            {image && isBrushMode && brushCursor && (
               <div
-                className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-amber-400/90 shadow-[0_0_12px_rgba(251,191,36,0.45)] transition-opacity duration-200"
+                className={`pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 rounded-full border-2 ${
+                  brushErase
+                    ? 'border-red-400 bg-red-500/15'
+                    : 'border-amber-400 bg-amber-400/15'
+                }`}
                 style={{
-                  left: `${editState.focusX * 100}%`,
-                  top: `${editState.focusY * 100}%`,
-                  width: `${Math.round(editState.focusRadius * 90)}px`,
-                  height: `${Math.round(editState.focusRadius * 90)}px`,
+                  left: `${brushCursor.x * 100}%`,
+                  top: `${brushCursor.y * 100}%`,
+                  width: `${brushDiameterPx}px`,
+                  height: `${brushDiameterPx}px`,
                 }}
-              >
-                <div className="absolute left-1/2 top-1/2 w-1.5 h-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-amber-400" />
-              </div>
+              />
             )}
           </div>
         </div>

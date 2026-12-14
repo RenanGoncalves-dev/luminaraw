@@ -1,5 +1,8 @@
 export type CurvePoint = [number, number];
 
+export type FocusMode = 'radial' | 'linear' | 'brush';
+export type BokehType = 'gaussian' | 'lens14' | 'anamorphic';
+
 export interface Lut3DData {
   name?: string;
   size: number;
@@ -42,9 +45,16 @@ export interface EditState {
   chromaticAberration: number;
   bloom: number;
   portraitBlur: number;
+  focusMode: FocusMode;
+  bokehType: BokehType;
+  blurIntensity: number;
   focusX: number;
   focusY: number;
   focusRadius: number;
+  focusAngle: number;
+  focusTransition: number;
+  edgeMarginTolerance: number;
+  invertFocusMask: boolean;
   tiltShiftLinear: number;
   cameraBlur: number;
   zoomBlur: number;
@@ -97,9 +107,13 @@ export type NumericEditKey =
   | 'chromaticAberration'
   | 'bloom'
   | 'portraitBlur'
+  | 'blurIntensity'
   | 'focusX'
   | 'focusY'
   | 'focusRadius'
+  | 'focusAngle'
+  | 'focusTransition'
+  | 'edgeMarginTolerance'
   | 'tiltShiftLinear'
   | 'cameraBlur'
   | 'zoomBlur'
@@ -161,9 +175,16 @@ export function createDefaultEditState(): EditState {
     chromaticAberration: 0,
     bloom: 0,
     portraitBlur: 0,
+    focusMode: 'radial',
+    bokehType: 'lens14',
+    blurIntensity: 0,
     focusX: 0.5,
     focusY: 0.5,
     focusRadius: 0.3,
+    focusAngle: 0,
+    focusTransition: 35,
+    edgeMarginTolerance: 50,
+    invertFocusMask: false,
     tiltShiftLinear: 0,
     cameraBlur: 0,
     zoomBlur: 0,

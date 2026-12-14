@@ -449,6 +449,109 @@ export async function importPresetsFromDocuments(
   return { imported, errors };
 }
 
+export interface RawPresetInput {
+  fileName: string;
+  data: string | ArrayBuffer;
+}
+
+export async function importRawPresetEntries(
+  entries: RawPresetInput[],
+  onProgress?: (current: number, total: number) => void,
+): Promise<{ imported: StoredPreset[]; skipped: number; errors: string[] }> {
+  const imported: StoredPreset[] = [];
+  const errors: string[] = [];
+  let skipped = 0;
+
+  const supported = entries.filter((item) => {
+    const ok = SUPPORTED_EXTENSIONS.has(getExtension(item.fileName));
+    if (!ok) skipped++;
+    return ok;
+  });
+
+  if (supported.length === 0) {
+    return { imported, skipped, errors };
+  }
+
+  const isNative = Capacitor.isNativePlatform();
+  if (isNative) {
+    await ensureDirectoryExists(Directory.Data, PRIVATE_PRESETS_DIR, false);
+  }
+  const webEntries = !isNative ? loadWebEntries() : null;
+  const total = supported.length;
+
+  for (let i = 0; i < total; i++) {
+    const entry = supported[i];
+    onProgress?.(i + 1, total);
+
+    const ext = getExtension(entry.fileName);
+    const safeFileName = `${sanitizeBaseName(stripExtension(entry.fileName))}${ext}`;
+    const privatePath = `${PRIVATE_PRESETS_DIR}/${safeFileName}`;
+    const now = Date.now();
+
+    try {
+      if (ext === '.acv') {
+        const buffer =
+          entry.data instanceof ArrayBuffer
+            ? entry.data
+            : base64ToArrayBuffer(entry.data);
+        const result = parsePresetFile(safeFileName, buffer);
+        const base64 = arrayBufferToBase64(buffer);
+
+        if (isNative) {
+          await Filesystem.writeFile({
+            path: privatePath,
+            data: base64,
+            directory: Directory.Data,
+            recursive: true,
+          });
+        } else if (webEntries) {
+          webEntries.set(safeFileName, {
+            fileName: safeFileName,
+            binary: true,
+            payload: base64,
+            updatedAt: now,
+          });
+        }
+
+        imported.push(buildStoredPreset(safeFileName, privatePath, now, result));
+      } else {
+        const text =
+          typeof entry.data === 'string'
+            ? entry.data
+            : new TextDecoder('utf-8').decode(entry.data);
+        const result = parsePresetFile(safeFileName, text);
+
+        if (isNative) {
+          await Filesystem.writeFile({
+            path: privatePath,
+            data: text,
+            directory: Directory.Data,
+            encoding: Encoding.UTF8,
+            recursive: true,
+          });
+        } else if (webEntries) {
+          webEntries.set(safeFileName, {
+            fileName: safeFileName,
+            binary: false,
+            payload: text,
+            updatedAt: now,
+          });
+        }
+
+        imported.push(buildStoredPreset(safeFileName, privatePath, now, result));
+      }
+    } catch (err) {
+      errors.push(err instanceof Error ? err.message : `Erro ao importar "${entry.fileName}".`);
+    }
+  }
+
+  if (!isNative && webEntries && imported.length > 0) {
+    persistWebEntries(webEntries);
+  }
+
+  return { imported, skipped, errors };
+}
+
 export async function importPresetFiles(
   files: FileList | File[],
 ): Promise<{ imported: StoredPreset[]; errors: string[] }> {
