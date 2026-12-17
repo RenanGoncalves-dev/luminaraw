@@ -21,8 +21,8 @@ export type CanvasBlobProvider =
   | Blob
   | ((mimeType: 'image/jpeg' | 'image/png', quality: number) => Promise<Blob>);
 
-const DOCUMENTS_EXPORT_DIR = 'LuminaRaw/Exportadas';
-const PICTURES_EXPORT_DIR = 'Pictures/LuminaRaw';
+const DOCUMENTS_EXPORT_DIR = 'PhotoFlow/Exportadas';
+const PICTURES_EXPORT_DIR = 'Pictures/PhotoFlow';
 
 function pad2(value: number): string {
   return String(value).padStart(2, '0');
@@ -42,7 +42,7 @@ export function generateUniqueExportFileName(
   const ss = pad2(date.getSeconds());
   const ext = format === 'png' ? 'png' : 'jpg';
   const suffix = collisionIndex > 0 ? `_${collisionIndex}` : '';
-  const prefix = comparison ? 'LuminaRaw_Compare' : 'LuminaRaw';
+  const prefix = comparison ? 'PhotoFlow_Compare' : 'PhotoFlow';
   return `${prefix}_${yyyy}${mm}${dd}_${hh}${min}${ss}${suffix}.${ext}`;
 }
 
@@ -153,7 +153,7 @@ export async function exportEditedImage(
         recursive: true,
       });
 
-      const displayPicPath = `Pictures/LuminaRaw/${picFileName}`;
+      const displayPicPath = `Pictures/PhotoFlow/${picFileName}`;
       return {
         fileName: picFileName,
         savedPath: displayPicPath,

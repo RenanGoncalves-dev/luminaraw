@@ -41,7 +41,7 @@ npx cap sync android
 
 mkdir -p releases
 APK_SOURCE="android/app/build/outputs/apk/debug/app-debug.apk"
-APK_DEST="releases/LuminaRaw-${VERSION}.apk"
+APK_DEST="releases/PhotoFlow-${VERSION}.apk"
 cp "${APK_SOURCE}" "${APK_DEST}"
 
 git add -A
@@ -50,7 +50,7 @@ git tag "${VERSION}"
 git push -u origin main --tags
 
 gh release create "${VERSION}" "${APK_DEST}" \
-  --title "LuminaRaw ${VERSION}" \
+  --title "PhotoFlow ${VERSION}" \
   --generate-notes
 
 echo "Release ${VERSION} publicada com sucesso: ${APK_DEST}"

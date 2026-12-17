@@ -54,7 +54,7 @@ def main():
     run("./gradlew assembleDebug", cwd=ROOT / "android")
 
     apk_src = ROOT / "android" / "app" / "build" / "outputs" / "apk" / "debug" / "app-debug.apk"
-    apk_dest = RELEASES_DIR / f"LuminaRaw-{tag}-android.apk"
+    apk_dest = RELEASES_DIR / f"PhotoFlow-{tag}-android.apk"
     shutil.copy2(apk_src, apk_dest)
 
     assets = [str(apk_dest)]
@@ -63,7 +63,7 @@ def main():
         if res.returncode == 0:
             appimages = list((ROOT / "src-tauri" / "target" / "release" / "bundle" / "appimage").glob("*.AppImage"))
             if appimages:
-                linux_dest = RELEASES_DIR / f"LuminaRaw-{tag}-linux-x86_64.AppImage"
+                linux_dest = RELEASES_DIR / f"PhotoFlow-{tag}-linux-x86_64.AppImage"
                 shutil.copy2(appimages[0], linux_dest)
                 assets.append(str(linux_dest))
 
@@ -74,7 +74,7 @@ def main():
     run("git push origin main --tags")
 
     files_arg = " ".join(f'"{a}"' for a in assets)
-    run(f'gh release create "{tag}" {files_arg} --title "LuminaRaw {tag}" --generate-notes')
+    run(f'gh release create "{tag}" {files_arg} --title "PhotoFlow {tag}" --generate-notes')
     print(f"\nRelease {tag} publicada com sucesso!")
 
 

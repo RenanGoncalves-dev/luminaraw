@@ -52,8 +52,8 @@ jobs:
         run: |
           mkdir -p dist-release
           if [ "${{ matrix.target }}" = "linux-x86_64" ]; then
-            cp src-tauri/target/release/bundle/appimage/*.AppImage "dist-release/LuminaRaw-${TAG}-linux-x86_64.AppImage"
+            cp src-tauri/target/release/bundle/appimage/*.AppImage "dist-release/PhotoFlow-${TAG}-linux-x86_64.AppImage"
           else
-            cp src-tauri/target/release/bundle/nsis/*-setup.exe "dist-release/LuminaRaw-${TAG}-windows-x64-setup.exe"
+            cp src-tauri/target/release/bundle/nsis/*-setup.exe "dist-release/PhotoFlow-${TAG}-windows-x64-setup.exe"
           fi
           gh release upload "$TAG" dist-release/* --clobber

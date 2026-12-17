@@ -79,7 +79,7 @@ def build_target(target: str, version: str) -> list[Path]:
         artifacts = collect_artifacts(bundle_dir, (".appimage",))
         if not artifacts:
             raise FileNotFoundError(f"Nenhum .AppImage encontrado em {bundle_dir}")
-        dest = RELEASES_DIR / f"LuminaRaw-v{version}.AppImage"
+        dest = RELEASES_DIR / f"PhotoFlow-v{version}.AppImage"
         shutil.copy2(artifacts[0], dest)
         dest.chmod(0o755)
         outputs.append(dest)
@@ -141,7 +141,7 @@ def build_target(target: str, version: str) -> list[Path]:
         artifacts = collect_artifacts(bundle_dir, (".exe",))
         if not artifacts:
             raise FileNotFoundError(f"Nenhum .exe encontrado em {bundle_dir}")
-        dest = RELEASES_DIR / f"LuminaRaw-v{version}-setup.exe"
+        dest = RELEASES_DIR / f"PhotoFlow-v{version}-setup.exe"
         shutil.copy2(artifacts[0], dest)
         outputs.append(dest)
 
@@ -151,7 +151,7 @@ def build_target(target: str, version: str) -> list[Path]:
 def main() -> int:
     default_target = "exe" if platform.system().lower() == "windows" else "appimage"
     parser = argparse.ArgumentParser(
-        description="Compila o LuminaRaw Desktop (AppImage / EXE) sempre na versão mais recente."
+        description="Compila o PhotoFlow Desktop (AppImage / EXE) sempre na versão mais recente."
     )
     parser.add_argument(
         "--target",

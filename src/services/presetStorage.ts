@@ -31,7 +31,7 @@ export class StoragePermissionDeniedError extends Error {
 }
 
 const PRIVATE_PRESETS_DIR = 'Presets';
-const DEFAULT_SHARED_FOLDER = 'LuminaRaw/Presets';
+const DEFAULT_SHARED_FOLDER = 'PhotoFlow/Presets';
 const SHARED_FOLDER_STORAGE_KEY = 'luminaraw:shared_folder_path';
 const CONSENT_STORAGE_KEY = 'luminaraw:shared_storage_consent';
 const WEB_PRESETS_STORAGE_KEY = 'luminaraw:stored_presets_v1';

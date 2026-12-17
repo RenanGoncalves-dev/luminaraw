@@ -339,86 +339,98 @@ export function parseXmp(xmlContent: string): PresetParseResult {
   const grain = readNumber('GrainAmount');
   if (grain !== undefined) changes.grain = clamp(grain, 0, 100);
 
-  const blur = readNumber('LuminaBlur');
+  const blur = readFirstNumber('PhotoFlowBlur', 'LuminaBlur');
   if (blur !== undefined) changes.blur = clamp(blur, 0, 100);
 
-  const radialBlur = readNumber('LuminaRadialBlur');
+  const radialBlur = readFirstNumber('PhotoFlowRadialBlur', 'LuminaRadialBlur');
   if (radialBlur !== undefined) changes.radialBlur = clamp(radialBlur, 0, 100);
 
-  const chromaticAberration = readNumber('LuminaChromaticAberration');
+  const chromaticAberration = readFirstNumber(
+    'PhotoFlowChromaticAberration',
+    'LuminaChromaticAberration',
+  );
   if (chromaticAberration !== undefined) {
     changes.chromaticAberration = clamp(chromaticAberration, 0, 100);
   }
 
-  const bloom = readNumber('LuminaBloom');
+  const bloom = readFirstNumber('PhotoFlowBloom', 'LuminaBloom');
   if (bloom !== undefined) changes.bloom = clamp(bloom, 0, 100);
 
-  const portraitBlur = readNumber('LuminaPortraitBlur');
+  const portraitBlur = readFirstNumber('PhotoFlowPortraitBlur', 'LuminaPortraitBlur');
   if (portraitBlur !== undefined) changes.portraitBlur = clamp(portraitBlur, 0, 100);
 
-  const focusX = readNumber('LuminaFocusX');
+  const focusX = readFirstNumber('PhotoFlowFocusX', 'LuminaFocusX');
   if (focusX !== undefined) changes.focusX = clamp(focusX, 0, 1);
 
-  const focusY = readNumber('LuminaFocusY');
+  const focusY = readFirstNumber('PhotoFlowFocusY', 'LuminaFocusY');
   if (focusY !== undefined) changes.focusY = clamp(focusY, 0, 1);
 
-  const focusRadius = readNumber('LuminaFocusRadius');
+  const focusRadius = readFirstNumber('PhotoFlowFocusRadius', 'LuminaFocusRadius');
   if (focusRadius !== undefined) changes.focusRadius = clamp(focusRadius, 0.05, 0.85);
 
-  const rawFocusMode = scalarParams.get('LuminaFocusMode');
+  const rawFocusMode =
+    scalarParams.get('PhotoFlowFocusMode') ?? scalarParams.get('LuminaFocusMode');
   if (rawFocusMode === 'radial' || rawFocusMode === 'linear' || rawFocusMode === 'brush') {
     changes.focusMode = rawFocusMode;
+    consumedKeys.add('PhotoFlowFocusMode');
     consumedKeys.add('LuminaFocusMode');
   }
 
-  const rawBokehType = scalarParams.get('LuminaBokehType');
+  const rawBokehType =
+    scalarParams.get('PhotoFlowBokehType') ?? scalarParams.get('LuminaBokehType');
   if (rawBokehType === 'gaussian' || rawBokehType === 'lens14' || rawBokehType === 'anamorphic') {
     changes.bokehType = rawBokehType;
+    consumedKeys.add('PhotoFlowBokehType');
     consumedKeys.add('LuminaBokehType');
   }
 
-  const blurIntensity = readNumber('LuminaBlurIntensity');
+  const blurIntensity = readFirstNumber('PhotoFlowBlurIntensity', 'LuminaBlurIntensity');
   if (blurIntensity !== undefined) changes.blurIntensity = clamp(blurIntensity, 0, 100);
 
-  const focusAngle = readNumber('LuminaFocusAngle');
+  const focusAngle = readFirstNumber('PhotoFlowFocusAngle', 'LuminaFocusAngle');
   if (focusAngle !== undefined) changes.focusAngle = clamp(focusAngle, -90, 90);
 
-  const focusTransition = readNumber('LuminaFocusTransition');
+  const focusTransition = readFirstNumber('PhotoFlowFocusTransition', 'LuminaFocusTransition');
   if (focusTransition !== undefined) changes.focusTransition = clamp(focusTransition, 5, 100);
 
-  const edgeMarginTolerance = readNumber('LuminaEdgeMarginTolerance');
+  const edgeMarginTolerance = readFirstNumber(
+    'PhotoFlowEdgeMarginTolerance',
+    'LuminaEdgeMarginTolerance',
+  );
   if (edgeMarginTolerance !== undefined) {
     changes.edgeMarginTolerance = clamp(edgeMarginTolerance, 0, 100);
   }
 
-  const rawInvert = scalarParams.get('LuminaInvertFocusMask');
+  const rawInvert =
+    scalarParams.get('PhotoFlowInvertFocusMask') ?? scalarParams.get('LuminaInvertFocusMask');
   if (rawInvert === 'True' || rawInvert === 'False') {
     changes.invertFocusMask = rawInvert === 'True';
+    consumedKeys.add('PhotoFlowInvertFocusMask');
     consumedKeys.add('LuminaInvertFocusMask');
   }
 
-  const tiltShiftLinear = readNumber('LuminaTiltShiftLinear');
+  const tiltShiftLinear = readFirstNumber('PhotoFlowTiltShiftLinear', 'LuminaTiltShiftLinear');
   if (tiltShiftLinear !== undefined) changes.tiltShiftLinear = clamp(tiltShiftLinear, 0, 100);
 
-  const cameraBlur = readNumber('LuminaCameraBlur');
+  const cameraBlur = readFirstNumber('PhotoFlowCameraBlur', 'LuminaCameraBlur');
   if (cameraBlur !== undefined) changes.cameraBlur = clamp(cameraBlur, 0, 100);
 
-  const zoomBlur = readNumber('LuminaZoomBlur');
+  const zoomBlur = readFirstNumber('PhotoFlowZoomBlur', 'LuminaZoomBlur');
   if (zoomBlur !== undefined) changes.zoomBlur = clamp(zoomBlur, 0, 100);
 
-  const cameraShake = readNumber('LuminaCameraShake');
+  const cameraShake = readFirstNumber('PhotoFlowCameraShake', 'LuminaCameraShake');
   if (cameraShake !== undefined) changes.cameraShake = clamp(cameraShake, 0, 100);
 
-  const spinBlur = readNumber('LuminaSpinBlur');
+  const spinBlur = readFirstNumber('PhotoFlowSpinBlur', 'LuminaSpinBlur');
   if (spinBlur !== undefined) changes.spinBlur = clamp(spinBlur, 0, 100);
 
-  const motionBlur = readNumber('LuminaMotionBlur');
+  const motionBlur = readFirstNumber('PhotoFlowMotionBlur', 'LuminaMotionBlur');
   if (motionBlur !== undefined) changes.motionBlur = clamp(motionBlur, 0, 100);
 
-  const motionAngle = readNumber('LuminaMotionAngle');
+  const motionAngle = readFirstNumber('PhotoFlowMotionAngle', 'LuminaMotionAngle');
   if (motionAngle !== undefined) changes.motionAngle = clamp(motionAngle, 0, 360);
 
-  const prismGlow = readNumber('LuminaPrismGlow');
+  const prismGlow = readFirstNumber('PhotoFlowPrismGlow', 'LuminaPrismGlow');
   if (prismGlow !== undefined) changes.prismGlow = clamp(prismGlow, 0, 100);
 
   const hslHue = [0, 0, 0, 0, 0, 0, 0, 0];
