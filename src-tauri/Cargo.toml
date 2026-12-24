@@ -1,6 +1,6 @@
 [package]
 name = "app"
-version = "1.0.11"
+version = "1.0.18"
 description = "PhotoFlow - Editor de fotos offline"
 authors = ["you"]
 license = ""
