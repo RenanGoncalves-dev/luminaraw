@@ -293,15 +293,45 @@ export const SafeSlider: React.FC<SafeSliderProps> = ({
     setDragging(false);
   };
 
-  const nudge = (direction: -1 | 1) => {
+  const nudge = (direction: -1 | 1, multiplier = 1) => {
     if (disabled) return;
-    const next = clampAndStep(value + direction * step, min, max, step, decimals);
+    const next = clampAndStep(value + direction * step * multiplier, min, max, step, decimals);
     onChange(next);
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (disabled) return;
+    const mult = e.shiftKey ? 10 : 1;
+    switch (e.key) {
+      case 'ArrowLeft':
+      case 'ArrowDown':
+        e.preventDefault();
+        nudge(-1, mult);
+        break;
+      case 'ArrowRight':
+      case 'ArrowUp':
+        e.preventDefault();
+        nudge(1, mult);
+        break;
+      case 'Home':
+        e.preventDefault();
+        onChange(min);
+        break;
+      case 'End':
+        e.preventDefault();
+        onChange(max);
+        break;
+      case 'Backspace':
+      case 'Delete':
+        e.preventDefault();
+        onReset();
+        break;
+    }
   };
 
   return (
     <div className={`flex flex-col ${disabled ? 'opacity-40' : ''}`}>
-      <div className="flex items-center justify-between gap-2 min-h-[28px]">
+      <div className="flex items-center justify-between gap-2 min-h-[26px]">
         <button
           type="button"
           disabled={disabled}
@@ -311,8 +341,8 @@ export const SafeSlider: React.FC<SafeSliderProps> = ({
             lastTapRef.current = 0;
             onReset();
           }}
-          className={`text-left text-xs py-0.5 truncate ${
-            isModified ? 'text-zinc-100 font-medium' : 'text-zinc-400'
+          className={`text-left text-[11px] py-0.5 truncate focus-visible:outline-none focus-visible:text-[#FFB800] ${
+            isModified ? 'text-[#F0F0EC] font-medium' : 'text-[#9B9D96]'
           }`}
         >
           {label}
@@ -324,14 +354,14 @@ export const SafeSlider: React.FC<SafeSliderProps> = ({
               type="button"
               onClick={onReset}
               aria-label={`Desfazer ${label}`}
-              className="w-7 h-7 rounded-md flex items-center justify-center text-zinc-400 hover:text-zinc-100 active:bg-zinc-800 active:text-zinc-100"
+              className="w-6 h-6 flex items-center justify-center text-[#9B9D96] hover:text-[#FFB800] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#FFB800]"
             >
-              <RotateCcw className="w-3.5 h-3.5" />
+              <RotateCcw className="w-3 h-3" />
             </button>
           )}
           <span
-            className={`min-w-[2.5rem] text-right text-xs tabular-nums ${
-              isModified ? 'text-amber-400 font-medium' : 'text-zinc-500'
+            className={`min-w-[2.75rem] text-right text-[11px] tabular-nums ${
+              isModified ? 'text-[#FFB800] font-semibold' : 'text-[#6E7068]'
             }`}
           >
             {displayValue ?? formatValue(value, min, decimals, suffix)}
@@ -339,35 +369,43 @@ export const SafeSlider: React.FC<SafeSliderProps> = ({
         </div>
       </div>
 
-      <div className="flex items-center gap-1.5">
+      <div className="flex items-center gap-1">
         <button
           type="button"
           disabled={disabled || value <= min + 1e-6}
           onClick={() => nudge(-1)}
           aria-label={`Diminuir ${label}`}
-          className="w-7 h-7 rounded-md flex items-center justify-center text-zinc-500 active:bg-zinc-800 active:text-zinc-100 disabled:opacity-30 shrink-0"
+          className="w-7 h-7 flex items-center justify-center text-[#6E7068] hover:text-[#F0F0EC] hover:bg-[#181A15] disabled:opacity-25 shrink-0 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#FFB800]"
         >
-          <Minus className="w-3.5 h-3.5" />
+          <Minus className="w-3 h-3" />
         </button>
 
         <div
           ref={trackRef}
           role="slider"
+          tabIndex={disabled ? -1 : 0}
           aria-label={label}
           aria-valuemin={min}
           aria-valuemax={max}
           aria-valuenow={value}
           aria-disabled={disabled}
+          onKeyDown={handleKeyDown}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={finishGesture}
           onPointerCancel={finishGesture}
-          className="relative flex-1 h-8 touch-pan-y flex items-center cursor-pointer"
+          className="relative flex-1 h-8 touch-pan-y flex items-center cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#FFB800] group"
         >
-          <div className="w-full h-[3px] rounded-full bg-zinc-800 relative overflow-hidden">
+          <div className="w-full h-[2px] bg-[#232520] relative">
+            {min < 0 && max > 0 && (
+              <div
+                className="absolute top-1/2 -translate-y-1/2 w-[1px] h-2.5 bg-[#6E7068]"
+                style={{ left: `${zeroPercent}%` }}
+              />
+            )}
             {min < 0 && max > 0 ? (
               <div
-                className="absolute top-0 bottom-0 bg-amber-400/80 rounded-full"
+                className="absolute top-0 bottom-0 bg-[#FFB800]"
                 style={{
                   left: `${Math.min(percent, zeroPercent)}%`,
                   width: `${Math.abs(percent - zeroPercent)}%`,
@@ -375,15 +413,19 @@ export const SafeSlider: React.FC<SafeSliderProps> = ({
               />
             ) : (
               <div
-                className="absolute top-0 bottom-0 left-0 bg-amber-400/80 rounded-full"
+                className="absolute top-0 bottom-0 left-0 bg-[#FFB800]"
                 style={{ width: `${percent}%` }}
               />
             )}
           </div>
 
           <div
-            className={`absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-5 h-5 rounded-full bg-zinc-50 border-2 border-[#09090b] shadow-md pointer-events-none transition-transform duration-75 ${
-              dragging ? 'scale-115 bg-white ring-2 ring-amber-400/50' : ''
+            className={`absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-2.5 h-4 border border-[#0B0C0A] pointer-events-none transition-colors ${
+              dragging
+                ? 'bg-[#FFB800]'
+                : isModified
+                  ? 'bg-[#F0F0EC] group-focus-visible:bg-[#FFB800]'
+                  : 'bg-[#9B9D96] group-hover:bg-[#F0F0EC] group-focus-visible:bg-[#FFB800]'
             }`}
             style={{ left: `${percent}%` }}
           />
@@ -394,9 +436,9 @@ export const SafeSlider: React.FC<SafeSliderProps> = ({
           disabled={disabled || value >= max - 1e-6}
           onClick={() => nudge(1)}
           aria-label={`Aumentar ${label}`}
-          className="w-7 h-7 rounded-md flex items-center justify-center text-zinc-500 active:bg-zinc-800 active:text-zinc-100 disabled:opacity-30 shrink-0"
+          className="w-7 h-7 flex items-center justify-center text-[#6E7068] hover:text-[#F0F0EC] hover:bg-[#181A15] disabled:opacity-25 shrink-0 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#FFB800]"
         >
-          <Plus className="w-3.5 h-3.5" />
+          <Plus className="w-3 h-3" />
         </button>
       </div>
     </div>
@@ -433,8 +475,8 @@ export const AdjustmentSliders: React.FC<AdjustmentSlidersProps> = ({
   };
 
   return (
-    <div className="flex flex-col h-full min-h-0">
-      <div className="shrink-0 flex items-center gap-1.5 overflow-x-auto no-scrollbar whitespace-nowrap px-3.5 py-2 border-b border-zinc-900">
+    <div className="flex flex-col h-full min-h-0 bg-[#0B0C0A]">
+      <div className="shrink-0 flex items-center gap-1 overflow-x-auto no-scrollbar whitespace-nowrap px-3 py-2 border-b border-[#232520]">
         {CATEGORIES.map((category) => {
           const isSelected = category.id === activeCategory;
           const modified = isCategoryModified(category);
@@ -443,18 +485,19 @@ export const AdjustmentSliders: React.FC<AdjustmentSlidersProps> = ({
             <button
               key={category.id}
               type="button"
+              aria-pressed={isSelected}
               onClick={() => setActiveCategory(category.id)}
-              className={`shrink-0 flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium transition-colors ${
+              className={`shrink-0 flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium border transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#FFB800] ${
                 isSelected
-                  ? 'bg-zinc-100 text-zinc-950'
-                  : 'bg-zinc-900 text-zinc-400 border border-zinc-800/80 active:bg-zinc-800'
+                  ? 'bg-[#F0F0EC] text-[#0B0C0A] border-[#F0F0EC]'
+                  : 'bg-[#11120F] text-[#9B9D96] border-[#232520] hover:text-[#F0F0EC] hover:border-[#32352D]'
               }`}
             >
               <span>{category.title}</span>
               {modified && (
                 <span
-                  className={`w-1.5 h-1.5 rounded-full ${
-                    isSelected ? 'bg-amber-500' : 'bg-amber-400'
+                  className={`w-1.5 h-1.5 ${
+                    isSelected ? 'bg-[#0B0C0A]' : 'bg-[#FFB800]'
                   }`}
                 />
               )}
@@ -466,7 +509,7 @@ export const AdjustmentSliders: React.FC<AdjustmentSlidersProps> = ({
       <div className="flex-1 min-h-0 overflow-y-auto px-3.5 py-2">
         {currentCategory.isHsl ? (
           <div className="flex flex-col gap-2">
-            <div className="flex overflow-x-auto no-scrollbar whitespace-nowrap gap-1.5 pb-1">
+            <div className="flex overflow-x-auto no-scrollbar whitespace-nowrap gap-1 pb-1">
               {HSL_COLORS.map((band, idx) => {
                 const selected = idx === selectedHslBand;
                 const modified = isBandModified(idx);
@@ -475,19 +518,20 @@ export const AdjustmentSliders: React.FC<AdjustmentSlidersProps> = ({
                   <button
                     key={band.label}
                     type="button"
+                    aria-pressed={selected}
                     onClick={() => setSelectedHslBand(idx)}
-                    className={`shrink-0 flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] transition-colors ${
+                    className={`shrink-0 flex items-center gap-1.5 px-2 py-1 border text-[11px] transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#FFB800] ${
                       selected
-                        ? 'border-zinc-300 bg-zinc-800 text-zinc-100 font-medium'
-                        : 'border-zinc-800/90 bg-zinc-900/70 text-zinc-400 active:bg-zinc-800'
+                        ? 'border-[#FFB800] bg-[#181A15] text-[#F0F0EC] font-medium'
+                        : 'border-[#232520] bg-[#11120F] text-[#9B9D96] hover:text-[#F0F0EC]'
                     }`}
                   >
                     <span
-                      className="w-2.5 h-2.5 rounded-full shrink-0"
+                      className="w-2.5 h-2.5 shrink-0"
                       style={{ backgroundColor: band.swatch }}
                     />
                     <span>{band.label}</span>
-                    {modified && <span className="w-1 h-1 rounded-full bg-amber-400" />}
+                    {modified && <span className="w-1 h-1 bg-[#FFB800]" />}
                   </button>
                 );
               })}

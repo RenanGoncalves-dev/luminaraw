@@ -703,7 +703,7 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
     return (
       <div
         ref={containerRef}
-        className="relative flex-1 min-h-0 w-full overflow-hidden touch-none flex items-center justify-center bg-[#09090b]"
+        className="relative flex-1 min-h-0 w-full overflow-hidden touch-none flex items-center justify-center bg-[#0B0C0A]"
         onContextMenu={(e) => e.preventDefault()}
         onTouchStart={handleTouchStart}
         onTouchMove={handleTouchMove}
@@ -735,19 +735,19 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
             {image && splitEnabled && (
               <>
                 <div
-                  className="pointer-events-none absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-7 h-7 rounded-full bg-zinc-950/85 border-2 border-white shadow-lg flex items-center justify-center"
+                  className="pointer-events-none absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-6 h-8 bg-[#0B0C0A]/90 border border-[#FFB800] flex items-center justify-center"
                   style={{ left: `${splitX * 100}%` }}
                 >
-                  <div className="w-2.5 h-2.5 flex items-center justify-between">
-                    <span className="w-[1.5px] h-2.5 bg-white rounded-full" />
-                    <span className="w-[1.5px] h-2.5 bg-white rounded-full" />
+                  <div className="w-2 h-3 flex items-center justify-between">
+                    <span className="w-[1px] h-3 bg-[#FFB800]" />
+                    <span className="w-[1px] h-3 bg-[#FFB800]" />
                   </div>
                 </div>
 
-                <span className="pointer-events-none absolute bottom-2 left-2 rounded-full bg-black/70 border border-white/20 px-2 py-0.5 text-[10px] font-semibold tracking-wider text-zinc-100">
+                <span className="pointer-events-none absolute bottom-2 left-2 bg-[#0B0C0A]/85 border border-[#32352D] px-2 py-0.5 text-[10px] font-semibold tracking-wider text-[#F0F0EC]">
                   ANTES
                 </span>
-                <span className="pointer-events-none absolute bottom-2 right-2 rounded-full bg-black/70 border border-white/20 px-2 py-0.5 text-[10px] font-semibold tracking-wider text-zinc-100">
+                <span className="pointer-events-none absolute bottom-2 right-2 bg-[#0B0C0A]/85 border border-[#FFB800]/70 px-2 py-0.5 text-[10px] font-semibold tracking-wider text-[#FFB800]">
                   DEPOIS
                 </span>
               </>
@@ -812,18 +812,8 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
           </div>
         </div>
 
-        {!image && (
-          <button
-            type="button"
-            onClick={onOpenPhoto}
-            className="px-4 py-2 rounded border border-zinc-800 bg-zinc-900/80 text-xs font-medium text-zinc-300 active:bg-zinc-800"
-          >
-            Abrir foto
-          </button>
-        )}
-
         {image && showOriginal && !splitEnabled && (
-          <span className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 rounded-full bg-black/75 border border-white/15 px-3 py-1 text-[11px] font-medium tracking-wide text-zinc-100">
+          <span className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 bg-[#0B0C0A]/90 border border-[#32352D] px-3 py-1 text-[11px] font-medium tracking-wide text-[#F0F0EC]">
             Antes
           </span>
         )}
@@ -832,9 +822,10 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
           <button
             type="button"
             onClick={resetViewport}
+            aria-label={`Redefinir zoom (${scale.toFixed(1)}x)`}
             onTouchStart={(e) => e.stopPropagation()}
             onMouseDown={(e) => e.stopPropagation()}
-            className="absolute bottom-3 right-3 rounded-full bg-black/75 px-2.5 py-1 text-[11px] tabular-nums text-zinc-200 border border-zinc-800 active:bg-zinc-900"
+            className="absolute bottom-3 right-3 bg-[#0B0C0A]/90 px-2.5 py-1 text-[11px] tabular-nums text-[#FFB800] border border-[#32352D] hover:border-[#FFB800] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#FFB800]"
           >
             {scale.toFixed(1)}×
           </button>

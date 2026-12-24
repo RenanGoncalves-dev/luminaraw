@@ -1,5 +1,19 @@
 @import "tailwindcss";
 
+:root {
+  --pf-bg: #0b0c0a;
+  --pf-surface: #11120f;
+  --pf-elevated: #181a15;
+  --pf-border: #232520;
+  --pf-border-strong: #32352d;
+  --pf-text: #f0f0ec;
+  --pf-muted: #9b9d96;
+  --pf-subtle: #6e7068;
+  --pf-accent: #ffb800;
+  --pf-accent-hover: #ffc933;
+  --pf-danger: #ff4d42;
+}
+
 html,
 body,
 #root {
@@ -7,8 +21,10 @@ body,
   overflow: hidden;
   margin: 0;
   padding: 0;
-  background-color: #09090b;
-  color: #f4f4f5;
+  background-color: var(--pf-bg);
+  color: var(--pf-text);
+  font-family: ui-monospace, "JetBrains Mono", "SFMono-Regular", Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+  font-variant-numeric: tabular-nums;
   overscroll-behavior: none;
   -webkit-tap-highlight-color: transparent;
 }
@@ -30,56 +46,12 @@ body,
   display: none;
 }
 
-input[type='range'].editor-slider {
-  -webkit-appearance: none;
-  appearance: none;
-  background: transparent;
-}
-
-input[type='range'].editor-slider:focus {
-  outline: none;
-}
-
-input[type='range'].editor-slider::-webkit-slider-runnable-track {
-  height: 3px;
-  border-radius: 9999px;
-  background: #27272a;
-}
-
-input[type='range'].editor-slider::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 20px;
-  height: 20px;
-  border-radius: 9999px;
-  background: #fafafa;
-  border: 2px solid #09090b;
-  box-shadow: 0 1px 5px rgba(0, 0, 0, 0.65);
-  margin-top: -8.5px;
-  transition: transform 100ms ease;
-}
-
-input[type='range'].editor-slider:active::-webkit-slider-thumb {
-  transform: scale(1.12);
-  background: #ffffff;
-}
-
-input[type='range'].editor-slider:disabled::-webkit-slider-thumb {
-  background: #52525b;
-  transform: none;
-}
-
-input[type='range'].editor-slider::-moz-range-track {
-  height: 3px;
-  border-radius: 9999px;
-  background: #27272a;
-}
-
-input[type='range'].editor-slider::-moz-range-thumb {
-  width: 20px;
-  height: 20px;
-  border-radius: 9999px;
-  background: #fafafa;
-  border: 2px solid #09090b;
-  box-shadow: 0 1px 5px rgba(0, 0, 0, 0.65);
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }

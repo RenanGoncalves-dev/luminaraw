@@ -52,20 +52,23 @@ export const FocusPanel: React.FC<FocusPanelProps> = ({
   const isLinear = editState.focusMode === 'linear';
 
   return (
-    <div className="flex flex-col h-full min-h-0">
-      <div className="shrink-0 flex flex-col gap-1.5 px-3.5 py-2 border-b border-zinc-900">
-        <div className="grid grid-cols-3 gap-1 p-0.5 rounded-lg bg-zinc-900 border border-zinc-800/80">
-          {FOCUS_MODES.map((m) => {
+    <div className="flex flex-col h-full min-h-0 bg-[#0B0C0A]">
+      <div className="shrink-0 flex flex-col gap-2 px-3.5 py-2.5 border-b border-[#232520]">
+        <div className="grid grid-cols-3 border border-[#232520] bg-[#11120F]">
+          {FOCUS_MODES.map((m, idx) => {
             const selected = editState.focusMode === m.id;
             return (
               <button
                 key={m.id}
                 type="button"
+                aria-pressed={selected}
                 onClick={() => onFocusModeChange(m.id)}
-                className={`py-1 rounded-md text-[11px] font-medium transition-colors ${
+                className={`py-1.5 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[#FFB800] ${
+                  idx > 0 ? 'border-l border-[#232520]' : ''
+                } ${
                   selected
-                    ? 'bg-amber-500 text-zinc-950 font-semibold'
-                    : 'text-zinc-400 active:text-zinc-100'
+                    ? 'bg-[#FFB800] text-[#0B0C0A] font-semibold'
+                    : 'text-[#9B9D96] hover:text-[#F0F0EC] hover:bg-[#181A15]'
                 }`}
               >
                 {m.label}
@@ -81,11 +84,12 @@ export const FocusPanel: React.FC<FocusPanelProps> = ({
               <button
                 key={b.id}
                 type="button"
+                aria-pressed={selected}
                 onClick={() => onBokehTypeChange(b.id)}
-                className={`py-1 px-2 rounded-full text-[11px] font-medium border transition-colors ${
+                className={`py-1.5 px-2 text-[11px] font-medium border transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#FFB800] ${
                   selected
-                    ? 'bg-zinc-100 text-zinc-950 border-zinc-100'
-                    : 'bg-zinc-900 text-zinc-400 border-zinc-800/80 active:bg-zinc-800'
+                    ? 'bg-[#F0F0EC] text-[#0B0C0A] border-[#F0F0EC]'
+                    : 'bg-[#11120F] text-[#9B9D96] border-[#232520] hover:text-[#F0F0EC] hover:border-[#32352D]'
                 }`}
               >
                 {b.label}
@@ -95,26 +99,28 @@ export const FocusPanel: React.FC<FocusPanelProps> = ({
         </div>
       </div>
 
-      <div className="flex-1 min-h-0 overflow-y-auto px-3.5 py-2 flex flex-col gap-1.5">
-        <div className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-zinc-900/90 border border-zinc-800/80 shrink-0">
+      <div className="flex-1 min-h-0 overflow-y-auto px-3.5 py-2.5 flex flex-col gap-2">
+        <div className="grid grid-cols-2 border border-[#232520] bg-[#11120F] shrink-0">
           <button
             type="button"
+            aria-pressed={!editState.invertFocusMask}
             onClick={() => onInvertMaskChange(false)}
-            className={`py-1.5 px-2 rounded-md text-[11px] font-medium transition-colors ${
+            className={`py-1.5 px-2 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[#FFB800] ${
               !editState.invertFocusMask
-                ? 'bg-zinc-800 text-zinc-100'
-                : 'text-zinc-400 active:text-zinc-200'
+                ? 'bg-[#181A15] text-[#F0F0EC] border-b border-[#FFB800]'
+                : 'text-[#9B9D96] hover:text-[#F0F0EC]'
             }`}
           >
             Manter Área Focada
           </button>
           <button
             type="button"
+            aria-pressed={editState.invertFocusMask}
             onClick={() => onInvertMaskChange(true)}
-            className={`py-1.5 px-2 rounded-md text-[11px] font-medium transition-colors ${
+            className={`py-1.5 px-2 text-[11px] font-medium border-l border-[#232520] transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[#FFB800] ${
               editState.invertFocusMask
-                ? 'bg-zinc-800 text-zinc-100'
-                : 'text-zinc-400 active:text-zinc-200'
+                ? 'bg-[#181A15] text-[#F0F0EC] border-b border-[#FFB800]'
+                : 'text-[#9B9D96] hover:text-[#F0F0EC]'
             }`}
           >
             Desfocar Área Marcada
@@ -122,14 +128,15 @@ export const FocusPanel: React.FC<FocusPanelProps> = ({
         </div>
 
         {isBrush && (
-          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar whitespace-nowrap py-1 shrink-0">
+          <div className="flex items-center gap-1 overflow-x-auto no-scrollbar whitespace-nowrap py-0.5 shrink-0">
             <button
               type="button"
+              aria-pressed={!brushErase}
               onClick={() => onBrushEraseChange(false)}
-              className={`shrink-0 flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-medium border ${
+              className={`shrink-0 flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium border transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#FFB800] ${
                 !brushErase
-                  ? 'bg-amber-500 text-zinc-950 border-amber-400'
-                  : 'bg-zinc-900 text-zinc-300 border-zinc-800'
+                  ? 'bg-[#FFB800] text-[#0B0C0A] border-[#FFB800]'
+                  : 'bg-[#11120F] text-[#9B9D96] border-[#232520] hover:text-[#F0F0EC]'
               }`}
             >
               <Paintbrush className="w-3.5 h-3.5" />
@@ -138,11 +145,12 @@ export const FocusPanel: React.FC<FocusPanelProps> = ({
 
             <button
               type="button"
+              aria-pressed={brushErase}
               onClick={() => onBrushEraseChange(true)}
-              className={`shrink-0 flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-medium border ${
+              className={`shrink-0 flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium border transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#FFB800] ${
                 brushErase
-                  ? 'bg-amber-500 text-zinc-950 border-amber-400'
-                  : 'bg-zinc-900 text-zinc-300 border-zinc-800'
+                  ? 'bg-[#FFB800] text-[#0B0C0A] border-[#FFB800]'
+                  : 'bg-[#11120F] text-[#9B9D96] border-[#232520] hover:text-[#F0F0EC]'
               }`}
             >
               <Eraser className="w-3.5 h-3.5" />
@@ -153,7 +161,7 @@ export const FocusPanel: React.FC<FocusPanelProps> = ({
               type="button"
               disabled={!canUndoMask}
               onClick={onUndoMask}
-              className="shrink-0 flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-medium bg-zinc-900 text-zinc-300 border border-zinc-800 active:bg-zinc-800 disabled:opacity-40"
+              className="shrink-0 flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium bg-[#11120F] text-[#F0F0EC] border border-[#232520] hover:border-[#32352D] disabled:opacity-35 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#FFB800]"
             >
               <RotateCcw className="w-3.5 h-3.5" />
               <span>Desfazer</span>
@@ -162,7 +170,7 @@ export const FocusPanel: React.FC<FocusPanelProps> = ({
             <button
               type="button"
               onClick={onClearMask}
-              className="shrink-0 flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-medium bg-zinc-900 text-red-300 border border-zinc-800 active:bg-zinc-800"
+              className="shrink-0 flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium bg-[#11120F] text-[#FF4D42] border border-[#232520] hover:border-[#FF4D42]/60 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#FFB800]"
             >
               <Trash2 className="w-3.5 h-3.5" />
               <span>Limpar</span>
@@ -170,11 +178,12 @@ export const FocusPanel: React.FC<FocusPanelProps> = ({
 
             <button
               type="button"
+              aria-pressed={showMaskOverlay}
               onClick={() => onShowMaskOverlayChange(!showMaskOverlay)}
-              className={`shrink-0 flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-medium border ${
+              className={`shrink-0 flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium border transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#FFB800] ${
                 showMaskOverlay
-                  ? 'bg-red-500/20 text-red-300 border-red-500/50'
-                  : 'bg-zinc-900 text-zinc-400 border-zinc-800'
+                  ? 'bg-[#FF4D42]/15 text-[#FF4D42] border-[#FF4D42]/60'
+                  : 'bg-[#11120F] text-[#9B9D96] border-[#232520] hover:text-[#F0F0EC]'
               }`}
             >
               {showMaskOverlay ? (

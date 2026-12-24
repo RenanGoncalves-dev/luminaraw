@@ -340,11 +340,9 @@ export const App: React.FC = () => {
     }
   }, []);
 
-  const handlePhotoSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
+  const [isDragOver, setIsDragOver] = useState(false);
 
+  const loadPhotoFile = useCallback(async (file: File) => {
     try {
       const { img, url } = await decodeBlobToImage(file);
       await clearSession();
@@ -368,7 +366,31 @@ export const App: React.FC = () => {
     } catch {
       setNotice({ type: 'error', text: 'Não foi possível abrir a foto selecionada.' });
     }
+  }, []);
+
+  const handlePhotoSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    await loadPhotoFile(file);
   };
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (exportModalOpen) {
+        setExportModalOpen(false);
+      } else if (savePresetModalOpen) {
+        setSavePresetModalOpen(false);
+      } else if (pendingSharedAction) {
+        setPendingSharedAction(null);
+      } else if (menuOpen) {
+        setMenuOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [exportModalOpen, savePresetModalOpen, pendingSharedAction, menuOpen]);
 
   const finishBulkImport = useCallback(
     (res: BulkImportResult) => {
@@ -641,112 +663,156 @@ export const App: React.FC = () => {
   };
 
   const totalPresetsCount = BUILT_IN_PRESETS.length + presets.length;
+  const activePresetName =
+    BUILT_IN_PRESETS.find((p) => p.id === activePresetId)?.name ??
+    presets.find((p) => p.id === activePresetId)?.name ??
+    null;
 
   return (
     <div
       ref={rootRef}
-      className="flex flex-col h-dvh overflow-hidden bg-[#09090b] text-zinc-100 select-none"
+      className="flex flex-col h-dvh overflow-hidden bg-[#0B0C0A] text-[#F0F0EC] select-none"
     >
-      <header className="pt-[env(safe-area-inset-top)] safe-top shrink-0 bg-[#09090b] border-b border-zinc-900 relative z-30">
+      <header className="pt-[env(safe-area-inset-top)] safe-top shrink-0 bg-[#0B0C0A] border-b border-[#232520] relative z-30">
         <div className="h-[52px] px-3 flex items-center justify-between gap-2">
-          <button
-            type="button"
-            onClick={() => photoInputRef.current?.click()}
-            className="flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium bg-zinc-900 text-zinc-200 border border-zinc-800/90 active:bg-zinc-800"
-          >
-            <ImagePlus className="w-4 h-4 text-zinc-300 shrink-0" />
-            <span>Abrir Foto</span>
-          </button>
-
-          <div className="relative">
+          <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
-              aria-label="Menu rápido"
-              onClick={() => setMenuOpen((prev) => !prev)}
-              className={`w-9 h-9 rounded-lg flex items-center justify-center border transition-colors ${
-                menuOpen
-                  ? 'bg-zinc-800 border-zinc-700 text-zinc-100'
-                  : 'bg-zinc-900 border-zinc-800/90 text-zinc-300 active:bg-zinc-800'
-              }`}
+              onClick={() => photoInputRef.current?.click()}
+              className="shrink-0 flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-[#11120F] text-[#F0F0EC] border border-[#232520] hover:border-[#32352D] hover:bg-[#181A15] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#FFB800]"
             >
-              <MoreHorizontal className="w-4 h-4" />
+              <ImagePlus className="w-4 h-4 text-[#FFB800] shrink-0" />
+              <span>Abrir Foto</span>
             </button>
 
-            {menuOpen && (
-              <>
-                <div className="fixed inset-0 z-30" onClick={() => setMenuOpen(false)} />
-                <div className="absolute left-1/2 -translate-x-1/2 top-full mt-2 w-60 rounded-xl bg-zinc-900 border border-zinc-800 shadow-2xl py-1.5 z-40">
-                  <button
-                    type="button"
-                    onClick={() => void handleBulkPickFiles()}
-                    className="w-full px-3.5 py-2.5 text-left text-xs text-zinc-200 flex items-center gap-2.5 active:bg-zinc-800"
-                  >
-                    <Plus className="w-4 h-4 text-amber-400 shrink-0" />
-                    <span>Importar Vários / Drive</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => void handleBulkPickFolder()}
-                    className="w-full px-3.5 py-2.5 text-left text-xs text-zinc-200 flex items-center gap-2.5 active:bg-zinc-800"
-                  >
-                    <FolderUp className="w-4 h-4 text-zinc-400 shrink-0" />
-                    <span>Importar Pasta Local</span>
-                  </button>
-
-                  {Capacitor.isNativePlatform() && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMenuOpen(false);
-                        requestSharedStorageAction({ type: 'import_folder' });
-                      }}
-                      className="w-full px-3.5 py-2.5 text-left text-xs text-zinc-200 flex items-center gap-2.5 active:bg-zinc-800"
-                    >
-                      <FolderInput className="w-4 h-4 text-zinc-400 shrink-0" />
-                      <span>Ler Pasta Documentos</span>
-                    </button>
-                  )}
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMenuOpen(false);
-                      setSavePresetModalOpen(true);
-                    }}
-                    className="w-full px-3.5 py-2.5 text-left text-xs text-zinc-200 flex items-center gap-2.5 active:bg-zinc-800"
-                  >
-                    <BookmarkPlus className="w-4 h-4 text-zinc-400 shrink-0" />
-                    <span>Salvar Preset Atual</span>
-                  </button>
-
-                  <div className="my-1 border-t border-zinc-800/80" />
-
-                  <button
-                    type="button"
-                    onClick={() => void handleReset()}
-                    className="w-full px-3.5 py-2.5 text-left text-xs text-red-300 flex items-center gap-2.5 active:bg-zinc-800"
-                  >
-                    <RotateCcw className="w-4 h-4 text-red-400 shrink-0" />
-                    <span>Resetar Tudo</span>
-                  </button>
-                </div>
-              </>
+            {image && (
+              <div className="hidden sm:flex items-center gap-2 min-w-0 pl-2 border-l border-[#232520]">
+                <span className="text-[11px] text-[#F0F0EC] truncate max-w-[180px] lg:max-w-[280px]">
+                  {photoName}
+                </span>
+                {activePresetName && (
+                  <span className="shrink-0 px-1.5 py-0.5 text-[10px] border border-[#FFB800]/50 text-[#FFB800] bg-[#FFB800]/10">
+                    {activePresetName}
+                  </span>
+                )}
+              </div>
             )}
           </div>
 
-          <button
-            type="button"
-            disabled={!image || exporting}
-            onClick={() => {
-              setExportComparison(splitEnabled);
-              setExportModalOpen(true);
-            }}
-            className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold bg-amber-500 text-zinc-950 active:bg-amber-400 disabled:opacity-40 shadow-sm"
-          >
-            <Download className="w-3.5 h-3.5 shrink-0" />
-            <span>{exporting ? 'Salvando...' : 'Salvar Cópia'}</span>
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {image && (
+              <button
+                type="button"
+                onClick={() => void handleReset()}
+                title="Resetar ajustes"
+                aria-label="Resetar ajustes"
+                className="hidden sm:flex items-center gap-1.5 px-2.5 py-2 text-[11px] font-medium bg-[#11120F] text-[#9B9D96] border border-[#232520] hover:text-[#F0F0EC] hover:border-[#32352D] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#FFB800]"
+              >
+                <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                <span>Resetar</span>
+              </button>
+            )}
+
+            <div className="relative">
+              <button
+                type="button"
+                aria-label="Menu rápido"
+                aria-haspopup="menu"
+                aria-expanded={menuOpen}
+                onClick={() => setMenuOpen((prev) => !prev)}
+                className={`w-9 h-9 flex items-center justify-center border transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#FFB800] ${
+                  menuOpen
+                    ? 'bg-[#181A15] border-[#FFB800] text-[#F0F0EC]'
+                    : 'bg-[#11120F] border-[#232520] text-[#9B9D96] hover:text-[#F0F0EC] hover:border-[#32352D]'
+                }`}
+              >
+                <MoreHorizontal className="w-4 h-4" />
+              </button>
+
+              {menuOpen && (
+                <>
+                  <div className="fixed inset-0 z-30" onClick={() => setMenuOpen(false)} />
+                  <div
+                    role="menu"
+                    className="absolute right-0 top-full mt-1 w-60 bg-[#11120F] border border-[#32352D] py-1 z-40"
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => void handleBulkPickFiles()}
+                      className="w-full px-3.5 py-2.5 text-left text-xs text-[#F0F0EC] flex items-center gap-2.5 hover:bg-[#181A15] focus-visible:outline-none focus-visible:bg-[#181A15]"
+                    >
+                      <Plus className="w-4 h-4 text-[#FFB800] shrink-0" />
+                      <span>Importar Vários / Drive</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => void handleBulkPickFolder()}
+                      className="w-full px-3.5 py-2.5 text-left text-xs text-[#F0F0EC] flex items-center gap-2.5 hover:bg-[#181A15] focus-visible:outline-none focus-visible:bg-[#181A15]"
+                    >
+                      <FolderUp className="w-4 h-4 text-[#9B9D96] shrink-0" />
+                      <span>Importar Pasta Local</span>
+                    </button>
+
+                    {Capacitor.isNativePlatform() && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          requestSharedStorageAction({ type: 'import_folder' });
+                        }}
+                        className="w-full px-3.5 py-2.5 text-left text-xs text-[#F0F0EC] flex items-center gap-2.5 hover:bg-[#181A15] focus-visible:outline-none focus-visible:bg-[#181A15]"
+                      >
+                        <FolderInput className="w-4 h-4 text-[#9B9D96] shrink-0" />
+                        <span>Ler Pasta Documentos</span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        setSavePresetModalOpen(true);
+                      }}
+                      className="w-full px-3.5 py-2.5 text-left text-xs text-[#F0F0EC] flex items-center gap-2.5 hover:bg-[#181A15] focus-visible:outline-none focus-visible:bg-[#181A15]"
+                    >
+                      <BookmarkPlus className="w-4 h-4 text-[#9B9D96] shrink-0" />
+                      <span>Salvar Preset Atual</span>
+                    </button>
+
+                    <div className="my-1 border-t border-[#232520]" />
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => void handleReset()}
+                      className="w-full px-3.5 py-2.5 text-left text-xs text-[#FF4D42] flex items-center gap-2.5 hover:bg-[#181A15] focus-visible:outline-none focus-visible:bg-[#181A15]"
+                    >
+                      <RotateCcw className="w-4 h-4 text-[#FF4D42] shrink-0" />
+                      <span>Resetar Tudo</span>
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+
+            <button
+              type="button"
+              disabled={!image || exporting}
+              onClick={() => {
+                setExportComparison(splitEnabled);
+                setExportModalOpen(true);
+              }}
+              className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[#FFB800] text-[#0B0C0A] hover:bg-[#FFC933] disabled:opacity-35 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#F0F0EC]"
+            >
+              <Download className="w-3.5 h-3.5 shrink-0" />
+              <span>{exporting ? 'Salvando...' : 'Salvar Cópia'}</span>
+            </button>
+          </div>
         </div>
 
         <input
@@ -758,120 +824,163 @@ export const App: React.FC = () => {
         />
       </header>
 
-      <main className="relative flex-1 min-h-0 flex flex-col p-2.5 bg-[#09090b] overflow-hidden">
-        {image && (
-          <div className="pointer-events-none absolute top-3 right-3 z-20 flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setSplitEnabled((prev) => !prev)}
-              className={`pointer-events-auto flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border shadow-md backdrop-blur-md transition-colors ${
-                splitEnabled
-                  ? 'bg-amber-500 text-zinc-950 border-amber-400'
-                  : 'bg-zinc-900/85 text-zinc-200 border-zinc-700/80 active:bg-zinc-800'
-              }`}
-            >
-              <Columns2 className="w-3.5 h-3.5 shrink-0" />
-              <span>Antes | Depois</span>
-            </button>
-          </div>
-        )}
-
-        {(notice || toastMessage || importProgress) && (
-          <div className="pointer-events-none absolute top-3 inset-x-3 z-20 flex flex-col items-center gap-1.5 pr-28">
-            {importProgress && (
-              <div className="pointer-events-auto max-w-full flex items-center gap-2 px-3 py-1.5 rounded-full text-[11px] font-medium bg-zinc-900/95 border border-amber-500/40 text-amber-300 shadow-lg backdrop-blur-md">
-                <span>
-                  Importando {importProgress.current} de {importProgress.total} presets...
-                </span>
-              </div>
-            )}
-
-            {notice && (
-              <div
-                className={`pointer-events-auto max-w-full flex items-center gap-2 pl-3 pr-2 py-1.5 rounded-full text-[11px] font-medium border shadow-lg backdrop-blur-md ${
-                  notice.type === 'error'
-                    ? 'bg-red-950/85 border-red-800/70 text-red-200'
-                    : 'bg-zinc-900/90 border-zinc-700/80 text-amber-300'
+      <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
+        <main
+          className={`relative flex-1 min-h-0 flex flex-col p-2.5 bg-[#0B0C0A] overflow-hidden transition-colors ${
+            isDragOver ? 'bg-[#181A15]' : ''
+          }`}
+          onDragOver={(e) => {
+            e.preventDefault();
+            if (!isDragOver) setIsDragOver(true);
+          }}
+          onDragLeave={(e) => {
+            if (e.currentTarget === e.target) setIsDragOver(false);
+          }}
+          onDrop={(e) => {
+            e.preventDefault();
+            setIsDragOver(false);
+            const file = e.dataTransfer.files?.[0];
+            if (file && file.type.startsWith('image/')) {
+              void loadPhotoFile(file);
+            }
+          }}
+        >
+          {image && (
+            <div className="pointer-events-none absolute top-4 right-4 z-20 flex items-center gap-1.5">
+              <button
+                type="button"
+                aria-pressed={splitEnabled}
+                onClick={() => setSplitEnabled((prev) => !prev)}
+                className={`pointer-events-auto flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium border transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#FFB800] ${
+                  splitEnabled
+                    ? 'bg-[#FFB800] text-[#0B0C0A] border-[#FFB800]'
+                    : 'bg-[#0B0C0A]/90 text-[#F0F0EC] border-[#32352D] hover:border-[#FFB800]'
                 }`}
               >
-                <span className="truncate">{notice.text}</span>
-                <button
-                  type="button"
-                  onClick={() => setNotice(null)}
-                  aria-label="Fechar aviso"
-                  className="p-0.5 rounded-full text-zinc-400 active:text-zinc-100 shrink-0"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            )}
+                <Columns2 className="w-3.5 h-3.5 shrink-0" />
+                <span>Antes | Depois</span>
+              </button>
+            </div>
+          )}
 
-            {toastMessage && (
-              <div className="pointer-events-auto max-w-full flex items-center gap-2 pl-3 pr-2.5 py-1.5 rounded-full text-[11px] font-medium bg-zinc-900/95 border border-emerald-500/40 text-emerald-300 shadow-lg backdrop-blur-md">
-                <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                <span className="truncate">{toastMessage}</span>
-                <button
-                  type="button"
-                  onClick={() => setToastMessage(null)}
-                  aria-label="Fechar confirmação"
-                  className="p-0.5 rounded-full text-zinc-400 active:text-zinc-100 shrink-0"
+          {(notice || toastMessage || importProgress) && (
+            <div className="pointer-events-none absolute top-4 inset-x-4 z-20 flex flex-col items-center gap-1.5 pr-32">
+              {importProgress && (
+                <div className="pointer-events-auto max-w-full flex items-center gap-2 px-3 py-1.5 text-[11px] font-medium bg-[#11120F] border border-[#FFB800]/60 text-[#FFB800]">
+                  <span>
+                    Importando {importProgress.current} de {importProgress.total} presets...
+                  </span>
+                </div>
+              )}
+
+              {notice && (
+                <div
+                  role="alert"
+                  className={`pointer-events-auto max-w-full flex items-center gap-2 pl-3 pr-2 py-1.5 text-[11px] font-medium border ${
+                    notice.type === 'error'
+                      ? 'bg-[#1F1211] border-[#FF4D42]/70 text-[#FF9B95]'
+                      : 'bg-[#11120F] border-[#32352D] text-[#FFB800]'
+                  }`}
                 >
-                  <X className="w-3 h-3" />
-                </button>
+                  <span className="truncate">{notice.text}</span>
+                  <button
+                    type="button"
+                    onClick={() => setNotice(null)}
+                    aria-label="Fechar aviso"
+                    className="p-0.5 text-[#9B9D96] hover:text-[#F0F0EC] shrink-0"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+
+              {toastMessage && (
+                <div
+                  role="status"
+                  className="pointer-events-auto max-w-full flex items-center gap-2 pl-3 pr-2 py-1.5 text-[11px] font-medium bg-[#11120F] border border-[#00E676]/50 text-[#00E676]"
+                >
+                  <Check className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">{toastMessage}</span>
+                  <button
+                    type="button"
+                    onClick={() => setToastMessage(null)}
+                    aria-label="Fechar confirmação"
+                    className="p-0.5 text-[#9B9D96] hover:text-[#F0F0EC] shrink-0"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          <div
+            className={`relative flex-1 min-h-0 flex flex-col border overflow-hidden ${
+              isDragOver ? 'border-[#FFB800]' : 'border-[#232520]'
+            }`}
+          >
+            <EditorCanvas
+              key={canvasKey}
+              ref={canvasRef}
+              image={image}
+              editState={editState}
+              lutIntensity={lutIntensity}
+              splitEnabled={splitEnabled}
+              splitX={splitX}
+              focusTabActive={activeTab === 'foco'}
+              brushRadius={brushRadius}
+              brushErase={brushErase}
+              showFocusMaskOverlay={showMaskOverlay}
+              onSplitXChange={setSplitX}
+              onFocusChange={handleFocusChange}
+              onMaskChange={setCanUndoMask}
+              onOpenPhoto={() => photoInputRef.current?.click()}
+              onError={handleError}
+            />
+
+            {!image && (
+              <div className="absolute inset-0 z-10 flex items-center justify-center p-6 bg-[#0B0C0A]">
+                <div
+                  className={`w-full max-w-sm border p-6 flex flex-col items-center text-center gap-4 transition-colors ${
+                    isDragOver
+                      ? 'border-[#FFB800] bg-[#181A15]'
+                      : 'border-[#232520] bg-[#11120F]'
+                  }`}
+                >
+                  <div className="w-11 h-11 bg-[#181A15] border border-[#32352D] flex items-center justify-center text-[#FFB800]">
+                    <ImagePlus className="w-5 h-5" />
+                  </div>
+                  <div className="flex flex-col gap-1">
+                    <h1 className="text-sm font-semibold text-[#F0F0EC]">
+                      {isDragOver ? 'Solte a imagem para abrir' : 'Nenhuma foto carregada'}
+                    </h1>
+                    <p className="text-[11px] text-[#9B9D96] leading-relaxed">
+                      Arraste uma imagem para esta área ou selecione um arquivo da galeria.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => photoInputRef.current?.click()}
+                    className="w-full py-2.5 px-4 text-xs font-semibold bg-[#FFB800] text-[#0B0C0A] hover:bg-[#FFC933] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#F0F0EC]"
+                  >
+                    Selecionar foto
+                  </button>
+                </div>
               </div>
             )}
           </div>
-        )}
+        </main>
 
-        <div className="relative flex-1 min-h-0 flex flex-col rounded-xl overflow-hidden">
-          <EditorCanvas
-            key={canvasKey}
-            ref={canvasRef}
-            image={image}
-            editState={editState}
-            lutIntensity={lutIntensity}
-            splitEnabled={splitEnabled}
-            splitX={splitX}
-            focusTabActive={activeTab === 'foco'}
-            brushRadius={brushRadius}
-            brushErase={brushErase}
-            showFocusMaskOverlay={showMaskOverlay}
-            onSplitXChange={setSplitX}
-            onFocusChange={handleFocusChange}
-            onMaskChange={setCanUndoMask}
-            onOpenPhoto={() => photoInputRef.current?.click()}
-            onError={handleError}
-          />
-
-          {!image && (
-            <div className="absolute inset-0 z-10 flex items-center justify-center p-5 bg-[#09090b]">
-              <div className="w-full max-w-xs rounded-2xl border border-zinc-800/90 bg-zinc-900/60 p-6 flex flex-col items-center text-center gap-4 shadow-xl">
-                <div className="w-12 h-12 rounded-2xl bg-zinc-800/90 border border-zinc-700/60 flex items-center justify-center text-amber-400">
-                  <ImagePlus className="w-6 h-6" />
-                </div>
-                <button
-                  type="button"
-                  onClick={() => photoInputRef.current?.click()}
-                  className="w-full py-3 px-4 rounded-xl text-xs font-semibold bg-zinc-100 text-zinc-950 active:bg-zinc-300 shadow-sm"
-                >
-                  Selecionar foto da galeria
-                </button>
-              </div>
-            </div>
-          )}
-        </div>
-      </main>
-
-      <footer className="h-[38dvh] shrink-0 flex flex-col bg-[#09090b] border-t border-zinc-900 pb-[env(safe-area-inset-bottom)] safe-bottom">
-        <div className="shrink-0 px-3.5 pt-2 pb-1.5">
-          <div className="grid grid-cols-3 p-0.5 rounded-lg bg-zinc-900 border border-zinc-800/80">
+        <aside className="h-[38dvh] lg:h-full lg:w-[340px] shrink-0 flex flex-col bg-[#0B0C0A] border-t border-[#232520] lg:border-t-0 lg:border-l pb-[env(safe-area-inset-bottom)] safe-bottom">
+          <div className="shrink-0 grid grid-cols-3 border-b border-[#232520] bg-[#11120F]">
             <button
               type="button"
+              aria-pressed={activeTab === 'presets'}
               onClick={() => setActiveTab('presets')}
-              className={`py-1.5 rounded-md text-xs font-medium transition-colors ${
+              className={`py-2.5 text-[11px] font-medium border-b-2 transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[#FFB800] ${
                 activeTab === 'presets'
-                  ? 'bg-zinc-800 text-zinc-100 shadow-sm'
-                  : 'text-zinc-400 active:text-zinc-200'
+                  ? 'border-[#FFB800] text-[#F0F0EC] bg-[#0B0C0A]'
+                  : 'border-transparent text-[#9B9D96] hover:text-[#F0F0EC]'
               }`}
             >
               Presets ({totalPresetsCount})
@@ -879,11 +988,12 @@ export const App: React.FC = () => {
 
             <button
               type="button"
+              aria-pressed={activeTab === 'ajustes'}
               onClick={() => setActiveTab('ajustes')}
-              className={`py-1.5 rounded-md text-xs font-medium transition-colors ${
+              className={`py-2.5 text-[11px] font-medium border-b-2 border-l border-l-[#232520] transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[#FFB800] ${
                 activeTab === 'ajustes'
-                  ? 'bg-zinc-800 text-zinc-100 shadow-sm'
-                  : 'text-zinc-400 active:text-zinc-200'
+                  ? 'border-b-[#FFB800] text-[#F0F0EC] bg-[#0B0C0A]'
+                  : 'border-b-transparent text-[#9B9D96] hover:text-[#F0F0EC]'
               }`}
             >
               Ajustes
@@ -891,173 +1001,207 @@ export const App: React.FC = () => {
 
             <button
               type="button"
+              aria-pressed={activeTab === 'foco'}
               onClick={() => setActiveTab('foco')}
-              className={`py-1.5 rounded-md text-xs font-medium transition-colors ${
+              className={`py-2.5 text-[11px] font-medium border-b-2 border-l border-l-[#232520] transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[#FFB800] ${
                 activeTab === 'foco'
-                  ? 'bg-zinc-800 text-zinc-100 shadow-sm'
-                  : 'text-zinc-400 active:text-zinc-200'
+                  ? 'border-b-[#FFB800] text-[#F0F0EC] bg-[#0B0C0A]'
+                  : 'border-b-transparent text-[#9B9D96] hover:text-[#F0F0EC]'
               }`}
             >
               Foco
             </button>
           </div>
-        </div>
 
-        <div className="flex-1 min-h-0 overflow-hidden">
-          {activeTab === 'presets' ? (
-            <div className="h-full flex items-center gap-2.5 overflow-x-auto no-scrollbar px-3.5">
-              <button
-                type="button"
-                onClick={() => void handleBulkPickFiles()}
-                className="w-[84px] h-[96px] shrink-0 rounded-xl border border-dashed border-zinc-700 bg-zinc-900/50 flex flex-col items-center justify-center gap-1 text-zinc-300 active:bg-zinc-900 px-1 text-center"
-              >
-                <Plus className="w-4 h-4 text-amber-400" />
-                <span className="text-[10px] font-medium leading-tight">Drive / Vários</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => void handleBulkPickFolder()}
-                className="w-[84px] h-[96px] shrink-0 rounded-xl border border-dashed border-zinc-800 bg-zinc-900/40 flex flex-col items-center justify-center gap-1 text-zinc-400 active:bg-zinc-900 px-1 text-center"
-              >
-                <FolderUp className="w-4 h-4 text-zinc-400" />
-                <span className="text-[10px] font-medium leading-tight">Pasta Local</span>
-              </button>
-
-              {BUILT_IN_PRESETS.map((preset) => {
-                const isActive = preset.id === activePresetId;
-
-                return (
-                  <div
-                    key={preset.id}
-                    onClick={() => applyBuiltInPreset(preset)}
-                    className={`w-[84px] h-[96px] shrink-0 relative rounded-xl p-2 flex flex-col justify-between cursor-pointer transition-all ${
-                      isActive
-                        ? 'border-2 border-amber-400 bg-zinc-900 shadow-[0_0_14px_rgba(251,191,36,0.16)]'
-                        : 'border border-zinc-800/90 bg-zinc-900/60 active:bg-zinc-800/80'
-                    }`}
+          <div className="flex-1 min-h-0 overflow-hidden">
+            {activeTab === 'presets' ? (
+              <div className="h-full flex flex-col">
+                <div className="shrink-0 grid grid-cols-2 border-b border-[#232520]">
+                  <button
+                    type="button"
+                    onClick={() => void handleBulkPickFiles()}
+                    className="py-2 px-2 flex items-center justify-center gap-1.5 text-[11px] font-medium text-[#F0F0EC] bg-[#11120F] hover:bg-[#181A15] border-r border-[#232520] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[#FFB800]"
                   >
-                    <div className="flex items-center justify-between gap-1">
-                      <span
-                        className={`px-1.5 py-0.5 rounded text-[9px] font-semibold tracking-wider uppercase ${
-                          isActive
-                            ? 'bg-amber-500/20 text-amber-300'
-                            : 'bg-zinc-800 text-zinc-400'
-                        }`}
-                      >
-                        NATIVO
-                      </span>
-                    </div>
+                    <Plus className="w-3.5 h-3.5 text-[#FFB800] shrink-0" />
+                    <span className="truncate">Drive / Vários</span>
+                  </button>
 
-                    <div className="text-[11px] font-medium leading-tight text-zinc-200 line-clamp-2 break-words">
-                      {preset.name}
-                    </div>
-                  </div>
-                );
-              })}
-
-              {presets.map((preset) => {
-                const isActive = preset.id === activePresetId;
-
-                return (
-                  <div
-                    key={preset.id}
-                    onClick={() => applyPreset(preset)}
-                    className={`w-[84px] h-[96px] shrink-0 relative rounded-xl p-2 flex flex-col justify-between cursor-pointer transition-all ${
-                      isActive
-                        ? 'border-2 border-amber-400 bg-zinc-900 shadow-[0_0_14px_rgba(251,191,36,0.16)]'
-                        : 'border border-zinc-800/90 bg-zinc-900/60 active:bg-zinc-800/80'
-                    }`}
+                  <button
+                    type="button"
+                    onClick={() => void handleBulkPickFolder()}
+                    className="py-2 px-2 flex items-center justify-center gap-1.5 text-[11px] font-medium text-[#9B9D96] bg-[#11120F] hover:text-[#F0F0EC] hover:bg-[#181A15] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[#FFB800]"
                   >
-                    <div className="flex items-center justify-between gap-1">
-                      <span
-                        className={`px-1.5 py-0.5 rounded text-[9px] font-semibold tracking-wider uppercase ${
-                          isActive
-                            ? 'bg-amber-500/20 text-amber-300'
-                            : 'bg-zinc-800 text-zinc-400'
-                        }`}
-                      >
-                        {formatBadgeLabel(preset.extension)}
-                      </span>
+                    <FolderUp className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">Pasta Local</span>
+                  </button>
+                </div>
 
-                      <button
-                        type="button"
-                        aria-label={`Excluir ${preset.name}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void handleDeletePreset(preset);
+                <div className="flex-1 min-h-0 flex items-center lg:items-stretch gap-2 overflow-x-auto lg:overflow-x-hidden lg:overflow-y-auto no-scrollbar lg:grid lg:grid-cols-2 lg:content-start p-3">
+                  {BUILT_IN_PRESETS.map((preset) => {
+                    const isActive = preset.id === activePresetId;
+
+                    return (
+                      <div
+                        key={preset.id}
+                        role="button"
+                        tabIndex={0}
+                        aria-pressed={isActive}
+                        onClick={() => applyBuiltInPreset(preset)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            applyBuiltInPreset(preset);
+                          }
                         }}
-                        className="p-1 -mr-1 -mt-1 rounded-md text-zinc-500 hover:text-red-400 active:text-red-400"
+                        className={`w-[104px] lg:w-auto h-[84px] shrink-0 relative p-2.5 flex flex-col justify-between cursor-pointer border transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#FFB800] ${
+                          isActive
+                            ? 'border-[#FFB800] bg-[#181A15]'
+                            : 'border-[#232520] bg-[#11120F] hover:border-[#32352D]'
+                        }`}
                       >
-                        <Trash2 className="w-3 h-3" />
-                      </button>
-                    </div>
+                        <span
+                          className={`self-start px-1.5 py-0.5 text-[9px] font-semibold tracking-wider uppercase border ${
+                            isActive
+                              ? 'border-[#FFB800]/60 text-[#FFB800]'
+                              : 'border-[#232520] text-[#9B9D96]'
+                          }`}
+                        >
+                          NATIVO
+                        </span>
 
-                    <div className="text-[11px] font-medium leading-tight text-zinc-200 line-clamp-2 break-words">
-                      {preset.name}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          ) : activeTab === 'foco' ? (
-            <FocusPanel
-              editState={editState}
-              brushRadius={brushRadius}
-              brushErase={brushErase}
-              showMaskOverlay={showMaskOverlay}
-              canUndoMask={canUndoMask}
-              onChange={handleSliderChange}
-              onFocusModeChange={handleFocusModeChange}
-              onBokehTypeChange={handleBokehTypeChange}
-              onInvertMaskChange={handleInvertMaskChange}
-              onBrushRadiusChange={setBrushRadius}
-              onBrushEraseChange={setBrushErase}
-              onShowMaskOverlayChange={setShowMaskOverlay}
-              onUndoMask={() => canvasRef.current?.undoFocusMaskStroke()}
-              onClearMask={() => canvasRef.current?.clearFocusMask(0)}
-            />
-          ) : (
-            <AdjustmentSliders
-              editState={editState}
-              lutIntensity={lutIntensity}
-              onChange={handleSliderChange}
-              onHslChange={handleHslChange}
-              onLutIntensityChange={setLutIntensity}
-            />
-          )}
-        </div>
-      </footer>
+                        <div className="text-[11px] font-medium leading-tight text-[#F0F0EC] line-clamp-2 break-words">
+                          {preset.name}
+                        </div>
+                      </div>
+                    );
+                  })}
+
+                  {presets.map((preset) => {
+                    const isActive = preset.id === activePresetId;
+
+                    return (
+                      <div
+                        key={preset.id}
+                        role="button"
+                        tabIndex={0}
+                        aria-pressed={isActive}
+                        onClick={() => applyPreset(preset)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            applyPreset(preset);
+                          }
+                        }}
+                        className={`w-[104px] lg:w-auto h-[84px] shrink-0 relative p-2.5 flex flex-col justify-between cursor-pointer border transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#FFB800] ${
+                          isActive
+                            ? 'border-[#FFB800] bg-[#181A15]'
+                            : 'border-[#232520] bg-[#11120F] hover:border-[#32352D]'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span
+                            className={`px-1.5 py-0.5 text-[9px] font-semibold tracking-wider uppercase border ${
+                              isActive
+                                ? 'border-[#FFB800]/60 text-[#FFB800]'
+                                : 'border-[#232520] text-[#9B9D96]'
+                            }`}
+                          >
+                            {formatBadgeLabel(preset.extension)}
+                          </span>
+
+                          <button
+                            type="button"
+                            aria-label={`Excluir ${preset.name}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleDeletePreset(preset);
+                            }}
+                            className="p-1 -mr-1 -mt-1 text-[#6E7068] hover:text-[#FF4D42] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#FFB800]"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </div>
+
+                        <div className="text-[11px] font-medium leading-tight text-[#F0F0EC] line-clamp-2 break-words">
+                          {preset.name}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : (
+              <div className={`h-full relative ${!image ? 'opacity-45 pointer-events-none' : ''}`}>
+                {!image && (
+                  <div className="sr-only">Abra uma foto para habilitar os controles</div>
+                )}
+                {activeTab === 'foco' ? (
+                  <FocusPanel
+                    editState={editState}
+                    brushRadius={brushRadius}
+                    brushErase={brushErase}
+                    showMaskOverlay={showMaskOverlay}
+                    canUndoMask={canUndoMask}
+                    onChange={handleSliderChange}
+                    onFocusModeChange={handleFocusModeChange}
+                    onBokehTypeChange={handleBokehTypeChange}
+                    onInvertMaskChange={handleInvertMaskChange}
+                    onBrushRadiusChange={setBrushRadius}
+                    onBrushEraseChange={setBrushErase}
+                    onShowMaskOverlayChange={setShowMaskOverlay}
+                    onUndoMask={() => canvasRef.current?.undoFocusMaskStroke()}
+                    onClearMask={() => canvasRef.current?.clearFocusMask(0)}
+                  />
+                ) : (
+                  <AdjustmentSliders
+                    editState={editState}
+                    lutIntensity={lutIntensity}
+                    onChange={handleSliderChange}
+                    onHslChange={handleHslChange}
+                    onLutIntensityChange={setLutIntensity}
+                  />
+                )}
+              </div>
+            )}
+          </div>
+        </aside>
+      </div>
 
       {exportModalOpen && (
         <div
-          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="export-modal-title"
+          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
           onClick={() => setExportModalOpen(false)}
         >
           <div
-            className="w-full max-w-xs rounded-2xl bg-zinc-900 border border-zinc-800 p-4 flex flex-col gap-3 shadow-2xl"
+            className="w-full max-w-xs bg-[#11120F] border border-[#32352D] p-4 flex flex-col gap-3"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between">
-              <span className="text-sm font-semibold text-zinc-100">Salvar Cópia</span>
+            <div className="flex items-center justify-between border-b border-[#232520] pb-2">
+              <span id="export-modal-title" className="text-xs font-semibold uppercase tracking-wider text-[#F0F0EC]">
+                Salvar Cópia
+              </span>
               <button
                 type="button"
+                aria-label="Fechar"
                 onClick={() => setExportModalOpen(false)}
-                className="p-1 rounded-lg text-zinc-400 active:text-zinc-100"
+                className="p-1 text-[#9B9D96] hover:text-[#F0F0EC] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#FFB800]"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <label className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl bg-zinc-950/80 border border-zinc-800 cursor-pointer">
-              <span className="text-xs text-zinc-200 font-medium">
+            <label className="flex items-center justify-between gap-2 px-3 py-2.5 bg-[#0B0C0A] border border-[#232520] cursor-pointer">
+              <span className="text-[11px] text-[#F0F0EC]">
                 Salvar comparação Antes | Depois
               </span>
               <input
                 type="checkbox"
                 checked={exportComparison}
                 onChange={(e) => setExportComparison(e.target.checked)}
-                className="w-4 h-4 accent-amber-500 rounded cursor-pointer"
+                className="w-4 h-4 accent-[#FFB800] cursor-pointer"
               />
             </label>
 
@@ -1065,7 +1209,7 @@ export const App: React.FC = () => {
               <button
                 type="button"
                 onClick={() => void handleExportConfirm('jpeg')}
-                className="py-3 px-3 rounded-xl bg-amber-500 text-zinc-950 font-semibold text-xs flex flex-col items-center gap-0.5 active:bg-amber-400"
+                className="py-3 px-3 bg-[#FFB800] text-[#0B0C0A] font-semibold text-xs flex flex-col items-center gap-0.5 hover:bg-[#FFC933] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#F0F0EC]"
               >
                 <span>JPEG</span>
                 <span className="text-[10px] font-normal opacity-80">Qualidade 95%</span>
@@ -1074,10 +1218,10 @@ export const App: React.FC = () => {
               <button
                 type="button"
                 onClick={() => void handleExportConfirm('png')}
-                className="py-3 px-3 rounded-xl bg-zinc-800 text-zinc-100 border border-zinc-700 font-semibold text-xs flex flex-col items-center gap-0.5 active:bg-zinc-700"
+                className="py-3 px-3 bg-[#181A15] text-[#F0F0EC] border border-[#32352D] font-semibold text-xs flex flex-col items-center gap-0.5 hover:border-[#FFB800] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#FFB800]"
               >
                 <span>PNG</span>
-                <span className="text-[10px] font-normal text-zinc-400">Sem perda</span>
+                <span className="text-[10px] font-normal text-[#9B9D96]">Sem perda</span>
               </button>
             </div>
           </div>
@@ -1086,20 +1230,26 @@ export const App: React.FC = () => {
 
       {savePresetModalOpen && (
         <div
-          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="save-preset-modal-title"
+          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
           onClick={() => setSavePresetModalOpen(false)}
         >
           <form
             onSubmit={handleSavePresetPrivate}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-xs rounded-2xl bg-zinc-900 border border-zinc-800 p-4 flex flex-col gap-3 shadow-2xl"
+            className="w-full max-w-xs bg-[#11120F] border border-[#32352D] p-4 flex flex-col gap-3"
           >
-            <div className="flex items-center justify-between">
-              <span className="text-sm font-semibold text-zinc-100">Salvar Preset (.xmp)</span>
+            <div className="flex items-center justify-between border-b border-[#232520] pb-2">
+              <span id="save-preset-modal-title" className="text-xs font-semibold uppercase tracking-wider text-[#F0F0EC]">
+                Salvar Preset (.xmp)
+              </span>
               <button
                 type="button"
+                aria-label="Fechar"
                 onClick={() => setSavePresetModalOpen(false)}
-                className="p-1 rounded-lg text-zinc-400 active:text-zinc-100"
+                className="p-1 text-[#9B9D96] hover:text-[#F0F0EC] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#FFB800]"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1112,14 +1262,14 @@ export const App: React.FC = () => {
               placeholder="Nome do preset"
               maxLength={48}
               autoFocus
-              className="w-full px-3 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-amber-500 select-text"
+              className="w-full px-3 py-2 bg-[#0B0C0A] border border-[#232520] text-xs text-[#F0F0EC] placeholder:text-[#6E7068] focus:outline-none focus:border-[#FFB800] select-text"
             />
 
             <div className="flex items-center gap-2">
               <button
                 type="submit"
                 disabled={!newPresetName.trim()}
-                className="flex-1 py-2.5 px-3 rounded-xl text-xs font-semibold bg-amber-500 text-zinc-950 active:bg-amber-400 disabled:opacity-40"
+                className="flex-1 py-2.5 px-3 text-xs font-semibold bg-[#FFB800] text-[#0B0C0A] hover:bg-[#FFC933] disabled:opacity-35 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#F0F0EC]"
               >
                 Salvar no App
               </button>
@@ -1133,7 +1283,7 @@ export const App: React.FC = () => {
                     presetName: newPresetName.trim(),
                   })
                 }
-                className="py-2.5 px-3 rounded-xl text-xs font-medium bg-zinc-800 text-zinc-200 border border-zinc-700 active:bg-zinc-700 disabled:opacity-40"
+                className="py-2.5 px-3 text-xs font-medium bg-[#181A15] text-[#F0F0EC] border border-[#32352D] hover:border-[#FFB800] disabled:opacity-35 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#FFB800]"
               >
                 Exportar .XMP
               </button>
@@ -1146,15 +1296,16 @@ export const App: React.FC = () => {
         <div
           role="dialog"
           aria-modal="true"
-          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
+          aria-labelledby="android-storage-modal-title"
+          className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4"
         >
-          <div className="w-full max-w-xs rounded-2xl bg-zinc-900 border border-zinc-800 p-4 flex flex-col gap-3 shadow-2xl">
-            <span className="text-sm font-semibold text-zinc-100">
+          <div className="w-full max-w-xs bg-[#11120F] border border-[#32352D] p-4 flex flex-col gap-3">
+            <span id="android-storage-modal-title" className="text-xs font-semibold uppercase tracking-wider text-[#F0F0EC] border-b border-[#232520] pb-2">
               Acesso à pasta Documentos
             </span>
-            <p className="text-xs text-zinc-300 leading-relaxed">
+            <p className="text-[11px] text-[#9B9D96] leading-relaxed">
               Para ler ou exportar arquivos na pasta pública{' '}
-              <span className="text-zinc-100 font-medium">Documents/{getSharedFolderPath()}</span>,
+              <span className="text-[#F0F0EC] font-medium">Documents/{getSharedFolderPath()}</span>,
               o Android solicitará permissão de armazenamento. Você também pode manter seus presets
               apenas no armazenamento privado do app.
             </p>
@@ -1162,14 +1313,14 @@ export const App: React.FC = () => {
               <button
                 type="button"
                 onClick={() => void handleConsentDecision(true)}
-                className="w-full py-2.5 px-3 rounded-xl text-xs font-semibold bg-amber-500 text-zinc-950 active:bg-amber-400"
+                className="w-full py-2.5 px-3 text-xs font-semibold bg-[#FFB800] text-[#0B0C0A] hover:bg-[#FFC933] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#F0F0EC]"
               >
                 Permitir pasta compartilhada
               </button>
               <button
                 type="button"
                 onClick={() => void handleConsentDecision(false)}
-                className="w-full py-2.5 px-3 rounded-xl text-xs font-medium bg-zinc-800 text-zinc-200 border border-zinc-700 active:bg-zinc-700"
+                className="w-full py-2.5 px-3 text-xs font-medium bg-[#181A15] text-[#F0F0EC] border border-[#32352D] hover:border-[#FFB800] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#FFB800]"
               >
                 Usar apenas armazenamento privado
               </button>
